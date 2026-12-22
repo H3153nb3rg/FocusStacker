@@ -6,7 +6,7 @@ Die funktionale Vorlage ist [shinestacker](https://github.com/lucalista/shinesta
 
 ## Stand
 
-Alle fünf Etappen sind gebaut: Das Programm richtet Stapel aus, gleicht die Helligkeit ab und verschmilzt sie mit der Pyramidenmethode, wahlweise auf der Grafikkarte oder der CPU, oder mit einer Tiefenkarte auf der CPU. Beim künstlichen Messstapel stimmt die GPU-Berechnung auf einer NVIDIA GeForce RTX 4060 Ti (CPU 0,55 s, DirectX 12 0,15 s) und einer AMD Radeon 780M (CPU 0,35 s, DirectX 12 0,16 s) mit der CPU überein. **Ein echter Stapel mit 20 Megapixeln lief auf diesen Karten noch nicht.**
+Alle fünf Etappen sind gebaut: Das Programm richtet Stapel aus, gleicht die Helligkeit ab und verschmilzt sie mit der Pyramidenmethode, wahlweise auf der Grafikkarte oder der CPU, oder mit einer Tiefenkarte auf der CPU. Beim künstlichen Messstapel stimmt die GPU-Berechnung auf einer NVIDIA GeForce RTX 4060 Ti (CPU 0,55 s, DirectX 12 0,15 s) und einer AMD Radeon 780M (CPU 0,35 s, DirectX 12 0,16 s) mit der CPU überein. Ein echter Stapel aus 36 ORF-Dateien mit 20 Megapixeln braucht mit der Radeon 780M insgesamt 36,5 s.
 
 ORF ist mit einem echten Stapel der E-M1 Mark III geprüft (36 Aufnahmen), DNG mit einer künstlich erzeugten Datei.
 
