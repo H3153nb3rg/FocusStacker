@@ -4,22 +4,27 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
+use crate::config::RawConfig;
 use crate::image::Image;
+use crate::raw::RawReader;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub image: Image,
     pub icc_profile: Option<Vec<u8>>,
+    /// TIFF orientation tag. The pixels are not rotated: a camera that points down may report a
+    /// different orientation for single frames of one stack.
+    pub orientation: u16,
 }
 
 pub trait ImageReader: Sync {
     /// Lower-case extensions without the dot.
     fn extensions(&self) -> &'static [&'static str];
-    fn read(&self, path: &Path) -> Result<Frame>;
+    fn read(&self, path: &Path, raw: &RawConfig) -> Result<Frame>;
 }
 
-static READERS: &[&dyn ImageReader] = &[&PngReader];
+static READERS: &[&dyn ImageReader] = &[&PngReader, &RawReader];
 
 fn reader_for(path: &Path) -> Option<&'static dyn ImageReader> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -41,10 +46,10 @@ pub fn supported_extensions() -> Vec<&'static str> {
         .collect()
 }
 
-pub fn read_frame(path: &Path) -> Result<Frame> {
+pub fn read_frame(path: &Path, raw: &RawConfig) -> Result<Frame> {
     reader_for(path)
         .ok_or_else(|| Error::UnsupportedFormat(path.into()))?
-        .read(path)
+        .read(path, raw)
 }
 
 struct PngReader;
@@ -54,7 +59,7 @@ impl ImageReader for PngReader {
         &["png"]
     }
 
-    fn read(&self, path: &Path) -> Result<Frame> {
+    fn read(&self, path: &Path, _raw: &RawConfig) -> Result<Frame> {
         let fail = |message: String| Error::Decode {
             path: path.into(),
             message,
@@ -75,8 +80,10 @@ impl ImageReader for PngReader {
 
         let samples: Vec<f32> = match info.bit_depth {
             png::BitDepth::Sixteen => buffer
-                .chunks_exact(2)
-                .map(|b| f32::from(u16::from_be_bytes([b[0], b[1]])))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&b| f32::from(u16::from_be_bytes(b)))
                 .collect(),
             // 255 * 257 = 65535
             png::BitDepth::Eight => buffer.iter().map(|&b| f32::from(b) * 257.0).collect(),
@@ -86,19 +93,25 @@ impl ImageReader for PngReader {
         let data = match info.color_type {
             png::ColorType::Rgb => samples,
             png::ColorType::Rgba => samples
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|p| [p[0], p[1], p[2]])
                 .collect(),
             png::ColorType::Grayscale => samples.iter().flat_map(|&v| [v; 3]).collect(),
-            png::ColorType::GrayscaleAlpha => {
-                samples.chunks_exact(2).flat_map(|p| [p[0]; 3]).collect()
-            }
+            png::ColorType::GrayscaleAlpha => samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0]; 3])
+                .collect(),
             other => return Err(fail(format!("unerwarteter Farbtyp {other:?}"))),
         };
         let icc_profile = reader.info().icc_profile.as_ref().map(|icc| icc.to_vec());
         Ok(Frame {
             image: Image::from_data(info.width as usize, info.height as usize, data),
             icc_profile,
+            orientation: 1,
         })
     }
 }
@@ -155,7 +168,10 @@ mod tests {
         for (color, depth, bytes, expected) in cases {
             write(&path, color, depth, bytes);
             assert_eq!(
-                read_frame(&path).unwrap().image.data(),
+                read_frame(&path, &RawConfig::default())
+                    .unwrap()
+                    .image
+                    .data(),
                 expected,
                 "{color:?}"
             );
@@ -167,9 +183,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("kaputt.png");
         std::fs::write(&path, b"kein Bild").unwrap();
-        assert!(matches!(read_frame(&path), Err(Error::Decode { .. })));
         assert!(matches!(
-            read_frame(Path::new("a.jpg")),
+            read_frame(&path, &RawConfig::default()),
+            Err(Error::Decode { .. })
+        ));
+        assert!(matches!(
+            read_frame(Path::new("a.jpg"), &RawConfig::default()),
             Err(Error::UnsupportedFormat(_))
         ));
     }

@@ -84,6 +84,14 @@
         "step_process": true
       }
     },
+    "raw": {
+      "$ref": "#/$defs/RawConfig",
+      "default": {
+        "dng_embed_original": false,
+        "output_gamma": "sRGB",
+        "save_dng": false
+      }
+    },
     "stack": {
       "$ref": "#/$defs/StackConfig",
       "default": {
@@ -604,6 +612,13 @@
         "NORM_HAMMING"
       ]
     },
+    "OutputGamma": {
+      "type": "string",
+      "enum": [
+        "sRGB",
+        "linear"
+      ]
+    },
     "PyramidConfig": {
       "type": "object",
       "properties": {
@@ -643,6 +658,27 @@
           "format": "uint32",
           "default": 32,
           "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RawConfig": {
+      "description": "Entwicklung von RAW-Aufnahmen (ORF und DNG).",
+      "type": "object",
+      "properties": {
+        "dng_embed_original": {
+          "description": "Die ORF-Datei unverändert in das DNG einbetten. Das vergrößert die Datei deutlich.",
+          "type": "boolean",
+          "default": false
+        },
+        "output_gamma": {
+          "$ref": "#/$defs/OutputGamma",
+          "default": "sRGB"
+        },
+        "save_dng": {
+          "description": "Zusätzlich jede ORF-Aufnahme als DNG speichern.",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false

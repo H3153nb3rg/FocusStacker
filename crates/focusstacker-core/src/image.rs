@@ -62,7 +62,9 @@ impl Image {
     /// Luminance with the weights that OpenCV uses for grayscale conversion.
     pub fn luminance(&self) -> Vec<f32> {
         self.data
-            .chunks_exact(CHANNELS)
+            .as_chunks::<CHANNELS>()
+            .0
+            .iter()
             .map(|p| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2])
             .collect()
     }

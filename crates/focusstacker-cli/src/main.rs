@@ -2,8 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
-use focusstacker_core::config::Config;
-use focusstacker_core::plan::{Plan, PlanOptions, plan};
+use focusstacker_core::config::{Config, RawConfig};
+use focusstacker_core::plan::{Plan, PlanOptions, StackJob, plan};
+use focusstacker_core::raw::convert_to_dng;
 
 /// Focus-Stacking im Stapelbetrieb: ein 16-Bit-TIFF je Eingabeverzeichnis.
 #[derive(Parser)]
@@ -32,6 +33,14 @@ struct Args {
     /// Nur anzeigen, was verarbeitet würde
     #[arg(long)]
     dry_run: bool,
+
+    /// Zusätzlich DNG-Dateien der ORF-Aufnahmen speichern (wie "raw.save_dng" in der JSON-Datei)
+    #[arg(long)]
+    save_dng: bool,
+
+    /// Nur ORF in DNG umwandeln, nicht stacken
+    #[arg(long)]
+    dng_only: bool,
 
     /// Konfiguration mit allen Standardwerten schreiben und beenden
     #[arg(long, value_name = "DATEI", conflicts_with = "directories")]
@@ -63,13 +72,15 @@ fn run(args: &Args) -> Result<(), String> {
         return Ok(());
     }
 
-    let config = match &args.config {
+    let mut config = match &args.config {
         Some(path) => Config::load(path).map_err(|e| e.to_string())?,
         None => Config::default(),
     };
+    config.raw.save_dng |= args.save_dng || args.dng_only;
     let options = PlanOptions {
         recursive: args.recursive,
-        overwrite: args.overwrite,
+        // An existing TIFF says nothing about the DNG files.
+        overwrite: args.overwrite || args.dng_only,
     };
     let plan =
         plan(&args.directories, &args.output, &config.input, options).map_err(|e| e.to_string())?;
@@ -77,7 +88,46 @@ fn run(args: &Args) -> Result<(), String> {
     if args.dry_run || plan.jobs.is_empty() {
         return Ok(());
     }
-    Err("Die Bildverarbeitung ist noch nicht eingebaut, bisher geht nur --dry-run.".into())
+    if config.raw.save_dng {
+        for job in &plan.jobs {
+            save_dng(job, args, &config.raw)?;
+        }
+    }
+    if args.dng_only {
+        return Ok(());
+    }
+    Err(
+        "Die Bildverarbeitung ist noch nicht eingebaut, bisher gehen nur --dry-run und --dng-only."
+            .into(),
+    )
+}
+
+/// Writes `<output>/<stack>_dng/<frame>.dng` for every ORF file of the stack.
+fn save_dng(job: &StackJob, args: &Args, raw: &RawConfig) -> Result<(), String> {
+    let directory = args.output.join(format!("{}_dng", job.name));
+    let (mut written, mut kept) = (0, 0);
+    for frame in &job.frames {
+        if !frame
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("orf"))
+        {
+            continue;
+        }
+        let stem = frame.file_stem().unwrap_or_default().to_string_lossy();
+        let target = directory.join(format!("{stem}.dng"));
+        if target.exists() && !args.overwrite {
+            kept += 1;
+            continue;
+        }
+        std::fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+        convert_to_dng(frame, &target, raw).map_err(|e| e.to_string())?;
+        written += 1;
+    }
+    println!(
+        "{}: {written} DNG-Dateien geschrieben, {kept} waren schon vorhanden",
+        job.name
+    );
+    Ok(())
 }
 
 fn print_plan(plan: &Plan) {

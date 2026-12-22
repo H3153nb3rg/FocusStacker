@@ -9,6 +9,7 @@ pub mod input;
 pub mod metrics;
 pub mod output;
 pub mod plan;
+pub mod raw;
 pub mod synth;
 
 pub use error::{Error, Result};

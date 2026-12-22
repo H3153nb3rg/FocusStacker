@@ -22,6 +22,7 @@ pub struct Config {
     /// Version des Konfigurationsformats.
     pub version: u32,
     pub input: InputConfig,
+    pub raw: RawConfig,
     pub gpu: GpuConfig,
     pub align: AlignConfig,
     pub balance: BalanceConfig,
@@ -34,6 +35,7 @@ impl Default for Config {
             schema: None,
             version: CONFIG_VERSION,
             input: InputConfig::default(),
+            raw: RawConfig::default(),
             gpu: GpuConfig::default(),
             align: AlignConfig::default(),
             balance: BalanceConfig::default(),
@@ -63,6 +65,35 @@ impl Default for InputConfig {
             reverse_order: false,
             reference_index: 0,
             step_process: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum OutputGamma {
+    #[serde(rename = "sRGB")]
+    Srgb,
+    #[serde(rename = "linear")]
+    Linear,
+}
+
+/// Entwicklung von RAW-Aufnahmen (ORF und DNG).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct RawConfig {
+    pub output_gamma: OutputGamma,
+    /// Zusätzlich jede ORF-Aufnahme als DNG speichern.
+    pub save_dng: bool,
+    /// Die ORF-Datei unverändert in das DNG einbetten. Das vergrößert die Datei deutlich.
+    pub dng_embed_original: bool,
+}
+
+impl Default for RawConfig {
+    fn default() -> Self {
+        Self {
+            output_gamma: OutputGamma::Srgb,
+            save_dng: false,
+            dng_embed_original: false,
         }
     }
 }

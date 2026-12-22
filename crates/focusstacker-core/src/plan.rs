@@ -1,7 +1,7 @@
 //! Turns directories into stacks: which images belong together and where the result goes.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::config::InputConfig;
@@ -89,7 +89,18 @@ pub fn plan(
                 directory.display()
             )));
         }
-        let frames = select(images(&directory)?, config);
+        let all = images(&directory)?;
+        // ORF and DNG side by side are usually the same shots: stacking both would count every
+        // frame twice.
+        let formats: BTreeSet<String> = all.iter().filter_map(|path| extension(path)).collect();
+        if formats.len() > 1 {
+            return Err(Error::Plan(format!(
+                "{}: verschiedene Bildformate in einem Stapel ({})",
+                directory.display(),
+                formats.into_iter().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        let frames = select(all, config);
         let reference = reference_index(frames.len(), config.reference_index)
             .map_err(|message| Error::Plan(format!("{}: {message}", directory.display())))?;
         let job = StackJob {
@@ -163,6 +174,10 @@ fn reference_index(count: usize, index: i32) -> std::result::Result<usize, Strin
             "Referenzbild {n} gibt es nicht, der Stapel hat {count} Bilder"
         )),
     }
+}
+
+fn extension(path: &Path) -> Option<String> {
+    Some(path.extension()?.to_str()?.to_ascii_lowercase())
 }
 
 fn file_name(path: &Path) -> String {
@@ -269,6 +284,18 @@ mod tests {
             .map(|job| job.name)
             .collect();
         assert_eq!(names, ["a", "b"]);
+    }
+
+    #[test]
+    fn mixed_formats_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let a = stack(root.path(), "a", &["1.ORF", "1.dng"]);
+        let error = run(&[a], root.path(), PlanOptions::default()).unwrap_err();
+        assert!(error.to_string().contains("dng, orf"), "{error}");
+        // JPEG previews next to the raw files are ignored.
+        let b = stack(root.path(), "b", &["1.ORF", "1.JPG", "2.orf"]);
+        let plan = run(&[b], root.path(), PlanOptions::default()).unwrap();
+        assert_eq!(plan.jobs[0].frames.len(), 2);
     }
 
     #[test]

@@ -10,11 +10,16 @@ use crate::{Error, Result};
 
 /// Writes a 16-bit RGB TIFF. The file appears under its name only once it is complete, so an
 /// interrupted run never leaves a result that looks finished.
-pub fn write_tiff16(path: &Path, image: &Image, icc_profile: Option<&[u8]>) -> Result<()> {
+pub fn write_tiff16(
+    path: &Path,
+    image: &Image,
+    icc_profile: Option<&[u8]>,
+    orientation: u16,
+) -> Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".part");
     let temporary = PathBuf::from(temporary);
-    let result = write(&temporary, image, icc_profile)
+    let result = write(&temporary, image, icc_profile, orientation)
         .and_then(|()| std::fs::rename(&temporary, path).map_err(|e| Error::io(path, e)));
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
@@ -22,7 +27,7 @@ pub fn write_tiff16(path: &Path, image: &Image, icc_profile: Option<&[u8]>) -> R
     result
 }
 
-fn write(path: &Path, image: &Image, icc_profile: Option<&[u8]>) -> Result<()> {
+fn write(path: &Path, image: &Image, icc_profile: Option<&[u8]>, orientation: u16) -> Result<()> {
     let fail = |e: tiff::TiffError| Error::Encode {
         path: path.into(),
         message: e.to_string(),
@@ -35,6 +40,9 @@ fn write(path: &Path, image: &Image, icc_profile: Option<&[u8]>) -> Result<()> {
             .with_compression(Compression::Deflate(DeflateLevel::Balanced));
         let mut tiff = encoder
             .new_image::<colortype::RGB16>(image.width() as u32, image.height() as u32)
+            .map_err(fail)?;
+        tiff.encoder()
+            .write_tag(Tag::Orientation, orientation)
             .map_err(fail)?;
         if let Some(icc) = icc_profile {
             tiff.encoder()
@@ -58,12 +66,13 @@ mod tests {
         let image = Image::from_data(w, h, data);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("käfer.v2.tif");
-        write_tiff16(&path, &image, Some(b"profil")).unwrap();
+        write_tiff16(&path, &image, Some(b"profil"), 6).unwrap();
 
         let mut decoder = Decoder::new(File::open(&path).unwrap()).unwrap();
         assert_eq!(decoder.dimensions().unwrap(), (w as u32, h as u32));
         assert_eq!(decoder.colortype().unwrap(), tiff::ColorType::RGB(16));
         assert_eq!(decoder.get_tag_u8_vec(Tag::IccProfile).unwrap(), b"profil");
+        assert_eq!(decoder.get_tag_u32(Tag::Orientation).unwrap(), 6);
         let DecodingResult::U16(pixels) = decoder.read_image().unwrap() else {
             panic!("not 16 bit")
         };

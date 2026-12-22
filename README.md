@@ -6,7 +6,9 @@ Die funktionale Vorlage ist [shinestacker](https://github.com/lucalista/shinesta
 
 ## Stand
 
-Etappe 1 von 5: Konfiguration, Verzeichnisplanung, PNG-Leser, TIFF-Ausgabe und künstliche Teststapel sind vorhanden. **Die Bildverarbeitung fehlt noch**, das Programm kann bisher nur mit `--dry-run` zeigen, was es verarbeiten würde.
+Etappe 1 von 5: Konfiguration, Verzeichnisplanung, Leser für ORF, DNG und PNG, Umwandlung von ORF in DNG, TIFF-Ausgabe und künstliche Teststapel sind vorhanden. **Das Stacken selbst fehlt noch.** Bisher arbeiten nur `--dry-run` und `--dng-only`.
+
+ORF und DNG sind bisher nur mit einer künstlich erzeugten Datei der E-M1 Mark III getestet, nicht mit echten Aufnahmen.
 
 ## Benutzung
 
@@ -20,6 +22,19 @@ focusstacker -c makro.json -o ergebnisse --dry-run --recursive aufnahmen
 - Vorhandene Ergebnisse bleiben erhalten, `--overwrite` ersetzt sie.
 - Ergeben zwei Verzeichnisse denselben Dateinamen, bricht das Programm vor der Verarbeitung ab.
 - Zahlen in Dateinamen werden nach ihrem Wert sortiert: `bild9` kommt vor `bild10`.
+
+## Eingabeformate
+
+ORF, DNG und PNG. ORF wird direkt gelesen, ein DNG ist dafür nicht nötig. Auf Wunsch entsteht es zusätzlich:
+
+```
+focusstacker -o ergebnisse --dng-only aufnahmen/kaefer    # nur umwandeln
+focusstacker -o ergebnisse --save-dng aufnahmen/kaefer    # stacken und DNG behalten
+```
+
+Die Dateien liegen danach in `ergebnisse/kaefer_dng`. In der JSON-Datei heißen die Optionen `raw.save_dng` und `raw.dng_embed_original`, letztere bettet die ORF-Datei unverändert ein.
+
+Ein Stapel darf nur ein Bildformat enthalten, sonst würden ORF und DNG derselben Aufnahme doppelt zählen. JPEG-Dateien im Verzeichnis werden nicht beachtet.
 
 ## Konfiguration
 
@@ -44,4 +59,4 @@ Das zweite Kommando erzeugt einen künstlichen Stapel. Das scharfe Sollbild lieg
 
 ## Lizenz
 
-[LGPL-3.0](LICENSE), wie shinestacker. Die LGPL ergänzt die [GPL-3.0](COPYING).
+[LGPL-3.0](LICENSE), wie shinestacker. Die LGPL ergänzt die [GPL-3.0](COPYING). ORF und DNG verarbeitet die Bibliothek [rawler](https://github.com/dnglab/dnglab) unter LGPL-2.1.
