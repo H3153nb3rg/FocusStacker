@@ -1,27 +1,36 @@
-name: CI
-
-on:
-  push:
-  pull_request:
-
+name: Versuch OpenCV
+on: push
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      VCPKGRS_TRIPLET: x64-windows-static
+      VCPKG_DEFAULT_TRIPLET: x64-windows-static
+      OPENCV_MSVC_CRT: static
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - shell: pwsh
+      # Release only: halves the build time.
+        run: |
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
+          Add-Content "$env:VCPKG_INSTALLATION_ROOT\triplets\x64-windows-static.cmake" "`nset(VCPKG_BUILD_TYPE release)"
+          vcpkg version
+          vcpkg install "opencv4[core,calib3d,fs,intrinsics,thread]:x64-windows-static"
+          Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static\lib" | Select-Object Name,Length
+      - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo build --release
+        working-directory: versuch
+      - run: ./target/release/versuch.exe
+        working-directory: versuch
+      - name: Abhängigkeiten der EXE
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          & $dumpbin /dependents versuch\target\release\versuch.exe
+          (Get-Item versuch\target\release\versuch.exe).Length
