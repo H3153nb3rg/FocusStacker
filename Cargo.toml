@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/focusstacker-core", "crates/focusstacker-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "LGPL-3.0-only"
+repository = "https://github.com/H3153nb3rg/FocusStacker"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Image loops are too slow for tests without optimisation.
+[profile.dev.package.focusstacker-core]
+opt-level = 2

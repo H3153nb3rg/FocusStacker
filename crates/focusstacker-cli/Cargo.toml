@@ -1,0 +1,20 @@
+[package]
+name = "focusstacker-cli"
+description = "Kommandozeile für FocusStacker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "focusstacker"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+focusstacker-core = { path = "../focusstacker-core" }
+
+[dev-dependencies]
+focusstacker-core = { path = "../focusstacker-core" }
+tempfile = "3"

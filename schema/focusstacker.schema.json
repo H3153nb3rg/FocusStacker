@@ -1,0 +1,740 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Config",
+  "description": "Einstellungen für einen Lauf. Fehlende Einträge erhalten den Standardwert.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "Verweis auf das JSON-Schema, nur für den Editor.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "align": {
+      "$ref": "#/$defs/AlignConfig",
+      "default": {
+        "abort_abnormal": false,
+        "align_confidence": 99.9,
+        "align_method": "RANSAC",
+        "border_blur": 50.0,
+        "border_mode": "BORDER_REPLICATE_BLUR",
+        "border_value": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "compute_rans_quality": false,
+        "descriptor": "ORB",
+        "detector": "ORB",
+        "enabled": true,
+        "fast_subsampling": false,
+        "flann_checks": 50,
+        "flann_idx_kdtree": 2,
+        "flann_trees": 5,
+        "interpolation": "INTER_CUBIC",
+        "match_method": "NORM_HAMMING",
+        "max_iters": 2000,
+        "min_good_matches": 20,
+        "phase_corr_fallback": false,
+        "rans_avg_error_threshold": 1.0,
+        "rans_inlier_fraction_threshold": 0.75,
+        "rans_max_error_threshold": 30.0,
+        "rans_threshold": 3.0,
+        "refine_iters": 100,
+        "refit": "NONE",
+        "refit_threshold": 1.5,
+        "resolution_target": 2.0,
+        "subsample": 0,
+        "threshold": 0.75,
+        "transform": "ALIGN_RIGID"
+      }
+    },
+    "balance": {
+      "$ref": "#/$defs/BalanceConfig",
+      "default": {
+        "channel": "LUMI",
+        "corr_map": "LINEAR",
+        "enabled": true,
+        "fast_subsampling": false,
+        "intensity_interval": {
+          "max": -1,
+          "min": 0
+        },
+        "mask_size": 0.0,
+        "resolution_target": 2.0,
+        "subsample": 0
+      }
+    },
+    "gpu": {
+      "$ref": "#/$defs/GpuConfig",
+      "default": {
+        "adapter": "auto",
+        "backend": "auto",
+        "memory_limit": null
+      }
+    },
+    "input": {
+      "$ref": "#/$defs/InputConfig",
+      "default": {
+        "reference_index": 0,
+        "resample": 1,
+        "reverse_order": false,
+        "step_process": true
+      }
+    },
+    "stack": {
+      "$ref": "#/$defs/StackConfig",
+      "default": {
+        "denoise_amount": 0.0,
+        "depth_map": {
+          "blur_size": 5,
+          "energy": "laplacian",
+          "energy_gauss_sigma": 0.0,
+          "energy_sigma_color": 0.8,
+          "energy_sigma_space": 2.0,
+          "energy_smooth_size": 1,
+          "float_type": "float-32",
+          "kernel_size": 5,
+          "map_type": "max",
+          "pyramid_levels": 5,
+          "pyramid_smooth_size": 1,
+          "temperature": 0.0,
+          "weight_power": 1.0
+        },
+        "pyramid": {
+          "float_type": "float-32",
+          "gen_kernel": 0.4,
+          "halo_min_level": 1,
+          "halo_reduction": false,
+          "halo_smoothing": 8.0,
+          "kernel_size": 5,
+          "min_size": 32
+        },
+        "sharpen_amount_percent": 0.0,
+        "sharpen_radius": 1.0,
+        "sharpen_threshold": 0.0,
+        "stacker": "pyramid"
+      }
+    },
+    "version": {
+      "description": "Version des Konfigurationsformats.",
+      "type": "integer",
+      "format": "uint32",
+      "default": 1,
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "AlignConfig": {
+      "description": "Ausrichtung der Bilder.",
+      "type": "object",
+      "properties": {
+        "abort_abnormal": {
+          "description": "Bei einer unplausiblen Transformation abbrechen, statt das Bild zu überspringen.",
+          "type": "boolean",
+          "default": false
+        },
+        "align_confidence": {
+          "description": "Vertrauensniveau in Prozent.",
+          "type": "number",
+          "format": "double",
+          "default": 99.9
+        },
+        "align_method": {
+          "$ref": "#/$defs/AlignMethod",
+          "default": "RANSAC"
+        },
+        "border_blur": {
+          "type": "number",
+          "format": "double",
+          "default": 50.0
+        },
+        "border_mode": {
+          "$ref": "#/$defs/BorderMode",
+          "default": "BORDER_REPLICATE_BLUR"
+        },
+        "border_value": {
+          "type": "array",
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "compute_rans_quality": {
+          "type": "boolean",
+          "default": false
+        },
+        "descriptor": {
+          "$ref": "#/$defs/Descriptor",
+          "default": "ORB"
+        },
+        "detector": {
+          "$ref": "#/$defs/Detector",
+          "default": "ORB"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "fast_subsampling": {
+          "type": "boolean",
+          "default": false
+        },
+        "flann_checks": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 50,
+          "minimum": 0
+        },
+        "flann_idx_kdtree": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 2,
+          "minimum": 0
+        },
+        "flann_trees": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 5,
+          "minimum": 0
+        },
+        "interpolation": {
+          "$ref": "#/$defs/Interpolation",
+          "default": "INTER_CUBIC"
+        },
+        "match_method": {
+          "$ref": "#/$defs/MatchMethod",
+          "default": "NORM_HAMMING"
+        },
+        "max_iters": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 2000,
+          "minimum": 0
+        },
+        "min_good_matches": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 20,
+          "minimum": 0
+        },
+        "phase_corr_fallback": {
+          "type": "boolean",
+          "default": false
+        },
+        "rans_avg_error_threshold": {
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "rans_inlier_fraction_threshold": {
+          "type": "number",
+          "format": "double",
+          "default": 0.75
+        },
+        "rans_max_error_threshold": {
+          "type": "number",
+          "format": "double",
+          "default": 30.0
+        },
+        "rans_threshold": {
+          "description": "Größter Fehler eines passenden Treffers in Pixeln.",
+          "type": "number",
+          "format": "double",
+          "default": 3.0
+        },
+        "refine_iters": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 100,
+          "minimum": 0
+        },
+        "refit": {
+          "$ref": "#/$defs/Refit",
+          "default": "NONE"
+        },
+        "refit_threshold": {
+          "type": "number",
+          "format": "double",
+          "default": 1.5
+        },
+        "resolution_target": {
+          "description": "Zielgröße der Merkmalssuche in Megapixeln bei automatischer Verkleinerung.",
+          "type": "number",
+          "format": "double",
+          "default": 2.0
+        },
+        "subsample": {
+          "description": "Verkleinerungsfaktor für die Merkmalssuche, 0 für automatisch.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "threshold": {
+          "description": "Verhältnisschwelle für gute Treffer bei KNN.",
+          "type": "number",
+          "format": "double",
+          "default": 0.75
+        },
+        "transform": {
+          "$ref": "#/$defs/Transform",
+          "default": "ALIGN_RIGID"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AlignMethod": {
+      "type": "string",
+      "enum": [
+        "RANSAC",
+        "LMEDS"
+      ]
+    },
+    "Backend": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "dx12",
+            "vulkan",
+            "metal",
+            "cpu"
+          ]
+        },
+        {
+          "description": "Beste Variante zur Laufzeit bestimmen.",
+          "type": "string",
+          "const": "auto"
+        }
+      ]
+    },
+    "BalanceChannel": {
+      "type": "string",
+      "enum": [
+        "LUMI",
+        "RGB",
+        "HSV",
+        "HLS",
+        "LAB"
+      ]
+    },
+    "BalanceConfig": {
+      "description": "Abgleich der Helligkeit mit dem Referenzbild.",
+      "type": "object",
+      "properties": {
+        "channel": {
+          "$ref": "#/$defs/BalanceChannel",
+          "default": "LUMI"
+        },
+        "corr_map": {
+          "$ref": "#/$defs/CorrectionMap",
+          "default": "LINEAR"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "fast_subsampling": {
+          "type": "boolean",
+          "default": false
+        },
+        "intensity_interval": {
+          "$ref": "#/$defs/IntensityInterval",
+          "default": {
+            "max": -1,
+            "min": 0
+          }
+        },
+        "mask_size": {
+          "description": "Durchmesser der Kreismaske relativ zur kürzeren Bildseite, 0 für keine Maske.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "resolution_target": {
+          "type": "number",
+          "format": "double",
+          "default": 2.0
+        },
+        "subsample": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "BorderMode": {
+      "type": "string",
+      "enum": [
+        "BORDER_CONSTANT",
+        "BORDER_REPLICATE",
+        "BORDER_REPLICATE_BLUR"
+      ]
+    },
+    "CorrectionMap": {
+      "type": "string",
+      "enum": [
+        "LINEAR",
+        "GAMMA",
+        "MATCH_HIST"
+      ]
+    },
+    "DepthMapConfig": {
+      "type": "object",
+      "properties": {
+        "blur_size": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 5,
+          "minimum": 0
+        },
+        "energy": {
+          "$ref": "#/$defs/Energy",
+          "default": "laplacian"
+        },
+        "energy_gauss_sigma": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "energy_sigma_color": {
+          "type": "number",
+          "format": "double",
+          "default": 0.8
+        },
+        "energy_sigma_space": {
+          "type": "number",
+          "format": "double",
+          "default": 2.0
+        },
+        "energy_smooth_size": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 1,
+          "minimum": 0
+        },
+        "float_type": {
+          "$ref": "#/$defs/FloatType",
+          "default": "float-32"
+        },
+        "kernel_size": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 5,
+          "minimum": 0
+        },
+        "map_type": {
+          "$ref": "#/$defs/MapType",
+          "default": "max"
+        },
+        "pyramid_levels": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 5,
+          "minimum": 0
+        },
+        "pyramid_smooth_size": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 1,
+          "minimum": 0
+        },
+        "temperature": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "weight_power": {
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Descriptor": {
+      "type": "string",
+      "enum": [
+        "SIFT",
+        "ORB",
+        "AKAZE",
+        "BRISK"
+      ]
+    },
+    "Detector": {
+      "type": "string",
+      "enum": [
+        "SIFT",
+        "ORB",
+        "SURF",
+        "AKAZE",
+        "BRISK"
+      ]
+    },
+    "Energy": {
+      "type": "string",
+      "enum": [
+        "tenengrad",
+        "variance",
+        "laplacian",
+        "mod_laplacian",
+        "sobel"
+      ]
+    },
+    "FloatType": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "float-32"
+          ]
+        },
+        {
+          "description": "Rechnet nur auf der CPU.",
+          "type": "string",
+          "const": "float-64"
+        }
+      ]
+    },
+    "GpuConfig": {
+      "type": "object",
+      "properties": {
+        "adapter": {
+          "description": "Teil des Kartennamens, etwa \"Radeon\", oder \"auto\".",
+          "type": "string",
+          "default": "auto"
+        },
+        "backend": {
+          "$ref": "#/$defs/Backend",
+          "default": "auto"
+        },
+        "memory_limit": {
+          "description": "Obergrenze für den Grafikspeicher in GiB. Ohne Angabe wird sie ermittelt.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "InputConfig": {
+      "description": "Auswahl und Reihenfolge der Bilder eines Stapels.",
+      "type": "object",
+      "properties": {
+        "reference_index": {
+          "description": "Referenzbild: 1 bis N, 0 für das mittlere und -1 für das letzte Bild.",
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        },
+        "resample": {
+          "description": "Nur jedes n-te Bild verwenden.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 1,
+          "minimum": 0
+        },
+        "reverse_order": {
+          "description": "Reihenfolge der Bilder umkehren.",
+          "type": "boolean",
+          "default": false
+        },
+        "step_process": {
+          "description": "Jedes Bild am Nachbarn statt direkt am Referenzbild ausrichten.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "IntensityInterval": {
+      "description": "Berücksichtigter Helligkeitsbereich auf der 16-Bit-Skala.",
+      "type": "object",
+      "properties": {
+        "max": {
+          "description": "-1 für keine Obergrenze.",
+          "type": "integer",
+          "format": "int32",
+          "default": -1
+        },
+        "min": {
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Interpolation": {
+      "type": "string",
+      "enum": [
+        "INTER_LINEAR",
+        "INTER_CUBIC",
+        "INTER_LANCZOS4"
+      ]
+    },
+    "MapType": {
+      "type": "string",
+      "enum": [
+        "average",
+        "max"
+      ]
+    },
+    "MatchMethod": {
+      "type": "string",
+      "enum": [
+        "KNN",
+        "NORM_HAMMING"
+      ]
+    },
+    "PyramidConfig": {
+      "type": "object",
+      "properties": {
+        "float_type": {
+          "$ref": "#/$defs/FloatType",
+          "default": "float-32"
+        },
+        "gen_kernel": {
+          "type": "number",
+          "format": "double",
+          "default": 0.4
+        },
+        "halo_min_level": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 1,
+          "minimum": 0
+        },
+        "halo_reduction": {
+          "type": "boolean",
+          "default": false
+        },
+        "halo_smoothing": {
+          "type": "number",
+          "format": "double",
+          "default": 8.0
+        },
+        "kernel_size": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 5,
+          "minimum": 0
+        },
+        "min_size": {
+          "description": "Kürzere Seite der kleinsten Pyramidenebene in Pixeln.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 32,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Refit": {
+      "type": "string",
+      "enum": [
+        "NONE",
+        "IRLS"
+      ]
+    },
+    "StackConfig": {
+      "description": "Verschmelzen der Bilder und Nachbearbeitung.",
+      "type": "object",
+      "properties": {
+        "denoise_amount": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "depth_map": {
+          "$ref": "#/$defs/DepthMapConfig",
+          "default": {
+            "blur_size": 5,
+            "energy": "laplacian",
+            "energy_gauss_sigma": 0.0,
+            "energy_sigma_color": 0.8,
+            "energy_sigma_space": 2.0,
+            "energy_smooth_size": 1,
+            "float_type": "float-32",
+            "kernel_size": 5,
+            "map_type": "max",
+            "pyramid_levels": 5,
+            "pyramid_smooth_size": 1,
+            "temperature": 0.0,
+            "weight_power": 1.0
+          }
+        },
+        "pyramid": {
+          "$ref": "#/$defs/PyramidConfig",
+          "default": {
+            "float_type": "float-32",
+            "gen_kernel": 0.4,
+            "halo_min_level": 1,
+            "halo_reduction": false,
+            "halo_smoothing": 8.0,
+            "kernel_size": 5,
+            "min_size": 32
+          }
+        },
+        "sharpen_amount_percent": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "sharpen_radius": {
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "sharpen_threshold": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "stacker": {
+          "$ref": "#/$defs/Stacker",
+          "default": "pyramid"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Stacker": {
+      "type": "string",
+      "enum": [
+        "pyramid",
+        "depth_map"
+      ]
+    },
+    "Transform": {
+      "oneOf": [
+        {
+          "description": "Verschiebung, Drehung und Skalierung.",
+          "type": "string",
+          "const": "ALIGN_RIGID"
+        },
+        {
+          "description": "Volle Perspektive.",
+          "type": "string",
+          "const": "ALIGN_HOMOGRAPHY"
+        }
+      ]
+    }
+  }
+}
