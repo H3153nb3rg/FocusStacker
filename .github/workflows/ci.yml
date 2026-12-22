@@ -10,17 +10,28 @@ jobs:
       VCPKGRS_TRIPLET: x64-windows-static
       VCPKG_DEFAULT_TRIPLET: x64-windows-static
       OPENCV_MSVC_CRT: static
+      # Das installierte Clang ist älter, als die C++-Bibliothek von Visual Studio verlangt. Es liest nur die Header.
+      OPENCV_CLANG_ARGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+      VCPKG_BINARY_SOURCES: clear;files,D:\vcpkg-cache,readwrite
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: D:\vcpkg-cache
+          key: opencv-windows
       - shell: pwsh
       # Release only: halves the build time.
         run: |
           "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
           Add-Content "$env:VCPKG_INSTALLATION_ROOT\triplets\x64-windows-static.cmake" "`nset(VCPKG_BUILD_TYPE release)"
-          vcpkg version
+          New-Item -ItemType Directory -Force D:\vcpkg-cache | Out-Null
           vcpkg install "opencv4[core,calib3d,fs,intrinsics,thread]:x64-windows-static"
           Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static\lib" | Select-Object Name,Length
+      - uses: actions/cache/save@v4
+        with:
+          path: D:\vcpkg-cache
+          key: opencv-windows
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
       - run: cargo build --release
