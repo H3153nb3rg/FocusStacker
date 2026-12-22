@@ -203,7 +203,7 @@ fn resample<const N: usize>(
 /// stripes there, whose contrast could otherwise win against real detail.
 fn blur_outside(image: &mut Image, inverse: &Transform, sigma: f64) {
     const RADIUS: usize = 10;
-    let kernel = gaussian_kernel(sigma, RADIUS);
+    let kernel: Vec<f32> = gaussian_kernel(sigma, RADIUS);
     let (w, h) = (image.width(), image.height());
     let source = &*image;
     let blurred: Vec<(usize, [f32; CHANNELS])> = (0..w * h)

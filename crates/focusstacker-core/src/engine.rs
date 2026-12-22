@@ -2,7 +2,9 @@
 
 use crate::Result;
 use crate::balance::Balance;
-use crate::config::Config;
+use crate::config::{Config, FloatType, Stacker};
+use crate::depth_map::DepthMapFusion;
+use crate::filter::Real;
 use crate::gpu::{Gpu, GpuFusion};
 use crate::image::Image;
 use crate::pyramid::PyramidFusion;
@@ -30,8 +32,54 @@ pub struct Fusion<'a> {
 }
 
 enum Worker<'a> {
-    Cpu(Box<PyramidFusion>),
+    Cpu(Box<dyn CpuFusion>),
     Gpu(Box<GpuFusion<'a>>),
+}
+
+/// A method on the CPU. Frames are already aligned.
+trait CpuFusion {
+    /// First pass over all frames, only for methods that need two.
+    fn measure(&mut self, _image: &Image) {}
+    fn add(&mut self, index: u32, image: Image);
+    fn finish(self: Box<Self>) -> Image;
+}
+
+impl<T: Real> CpuFusion for PyramidFusion<T> {
+    fn add(&mut self, index: u32, image: Image) {
+        PyramidFusion::add(self, index, image);
+    }
+
+    fn finish(self: Box<Self>) -> Image {
+        PyramidFusion::finish(*self)
+    }
+}
+
+impl<T: Real> CpuFusion for DepthMapFusion<T> {
+    fn measure(&mut self, image: &Image) {
+        DepthMapFusion::measure(self, image);
+    }
+
+    fn add(&mut self, _index: u32, image: Image) {
+        self.blend(&image);
+    }
+
+    fn finish(self: Box<Self>) -> Image {
+        DepthMapFusion::finish(*self)
+    }
+}
+
+fn cpu_fusion(w: usize, h: usize, config: &Config) -> Box<dyn CpuFusion> {
+    let (pyramid, depth_map) = (&config.stack.pyramid, &config.stack.depth_map);
+    match config.stack.stacker {
+        Stacker::Pyramid => match pyramid.float_type {
+            FloatType::Float32 => Box::new(PyramidFusion::<f32>::new(w, h, pyramid)),
+            FloatType::Float64 => Box::new(PyramidFusion::<f64>::new(w, h, pyramid)),
+        },
+        Stacker::DepthMap => match depth_map.float_type {
+            FloatType::Float32 => Box::new(DepthMapFusion::<f32>::new(w, h, depth_map)),
+            FloatType::Float64 => Box::new(DepthMapFusion::<f64>::new(w, h, depth_map)),
+        },
+    }
 }
 
 impl<'a> Fusion<'a> {
@@ -48,15 +96,39 @@ impl<'a> Fusion<'a> {
                 .enabled
                 .then(|| Balance::new(reference, &config.balance)),
             worker: match engine {
-                Engine::Cpu => {
-                    Worker::Cpu(Box::new(PyramidFusion::new(w, h, &config.stack.pyramid)))
-                }
+                Engine::Cpu => Worker::Cpu(cpu_fusion(w, h, config)),
                 Engine::Gpu(gpu) => {
                     Worker::Gpu(Box::new(GpuFusion::new(gpu, w, h, frames, config)?))
                 }
             },
             config: config.clone(),
         })
+    }
+
+    /// Whether every frame must pass `measure` before the first one is added.
+    pub fn needs_measuring(config: &Config) -> bool {
+        config.stack.stacker == Stacker::DepthMap
+    }
+
+    /// First pass, with the same image and transform as later for `add`. The reference has no
+    /// transform and keeps its brightness.
+    pub fn measure(&mut self, mut image: Image, transform: Option<&Transform>, reference: bool) {
+        if !reference {
+            image = self.prepare(image, transform);
+        }
+        if let Worker::Cpu(fusion) = &mut self.worker {
+            fusion.measure(&image);
+        }
+    }
+
+    fn prepare(&self, mut image: Image, transform: Option<&Transform>) -> Image {
+        if let Some(transform) = transform {
+            image = warp(&image, transform, &self.config.align);
+        }
+        if let Some(balance) = &self.balance {
+            balance.apply(&mut image);
+        }
+        image
     }
 
     /// Adds the reference frame as it is.
@@ -71,25 +143,15 @@ impl<'a> Fusion<'a> {
     }
 
     /// Adds a frame after moving it by `transform` and matching its brightness.
-    pub fn add(
-        &mut self,
-        index: u32,
-        mut image: Image,
-        transform: Option<&Transform>,
-    ) -> Result<()> {
-        match &mut self.worker {
-            Worker::Cpu(fusion) => {
-                if let Some(transform) = transform {
-                    image = warp(&image, transform, &self.config.align);
-                }
-                if let Some(balance) = &self.balance {
-                    balance.apply(&mut image);
-                }
-                fusion.add(index, image);
-                Ok(())
-            }
-            Worker::Gpu(fusion) => fusion.add(index, &image, transform, self.balance.as_ref()),
+    pub fn add(&mut self, index: u32, image: Image, transform: Option<&Transform>) -> Result<()> {
+        if let Worker::Gpu(fusion) = &mut self.worker {
+            return fusion.add(index, &image, transform, self.balance.as_ref());
         }
+        let image = self.prepare(image, transform);
+        if let Worker::Cpu(fusion) = &mut self.worker {
+            fusion.add(index, image);
+        }
+        Ok(())
     }
 
     pub fn finish(self) -> Result<Image> {

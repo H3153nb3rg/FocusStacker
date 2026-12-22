@@ -1,16 +1,18 @@
 //! Computes one stack from the files to the finished TIFF.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::sync_channel;
 
 use rayon::prelude::*;
 
 use crate::align::{Outline, align};
-use crate::config::{Config, FloatType, Stacker};
+use crate::config::Config;
+use crate::denoise::denoise;
 use crate::engine::{Engine, Fusion};
 use crate::filter::gaussian;
 use crate::image::{CHANNELS, Image, MAX_VALUE};
 use crate::input::{Frame, read_frame};
+use crate::metadata::Metadata;
 use crate::output::write_tiff16;
 use crate::plan::StackJob;
 use crate::transform::Transform;
@@ -33,34 +35,6 @@ pub struct Progress<'a> {
     pub total: usize,
     pub file: &'a PathBuf,
     pub notes: Vec<String>,
-}
-
-/// Options that the configuration knows but this version cannot carry out yet.
-pub fn check_supported(config: &Config) -> Result<()> {
-    let mut missing = Vec::new();
-    let mut check = |used: bool, name: &str| {
-        if used {
-            missing.push(format!("{name}: noch nicht eingebaut"));
-        }
-    };
-    check(
-        config.align.phase_corr_fallback,
-        "align.phase_corr_fallback",
-    );
-    check(
-        config.stack.stacker == Stacker::DepthMap,
-        "stack.stacker = \"depth_map\"",
-    );
-    check(
-        config.stack.pyramid.float_type == FloatType::Float64,
-        "stack.pyramid.float_type = \"float-64\"",
-    );
-    check(config.stack.denoise_amount > 0.0, "stack.denoise_amount");
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::ConfigInvalid(missing))
-    }
 }
 
 /// If the graphics card fails, the CPU computes the stack from the start.
@@ -86,7 +60,6 @@ fn run_on(
     engine: &Engine,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Report> {
-    check_supported(config)?;
     if let Some(directory) = job.output.parent() {
         std::fs::create_dir_all(directory).map_err(|e| Error::io(directory, e))?;
     }
@@ -95,13 +68,100 @@ fn run_on(
         .chain((0..job.reference).rev())
         .collect();
 
-    // Reading ahead by one frame keeps the processor busy without filling the memory.
+    let two_passes = Fusion::needs_measuring(config);
+    let total = order.len() * if two_passes { 2 } else { 1 };
+    let mut stack: Option<Stack> = None;
+    let mut report = Report::default();
+    let mut done = 0;
+    let mut advance = |file, notes| {
+        done += 1;
+        progress(Progress {
+            done,
+            total,
+            file,
+            notes,
+        });
+    };
+    // Frames in the result and how they map to the reference.
+    let mut placed: Vec<(usize, Option<Transform>)> = Vec::new();
+
+    read_ahead(job, &order, config, |index, frame| {
+        let file = &job.frames[index];
+        let mut notes = Vec::new();
+        match (&mut stack, frame) {
+            (None, frame) => {
+                stack = Some(Stack::new(engine, index, frame?, order.len(), config)?);
+                placed.push((index, None));
+            }
+            (Some(stack), Ok(frame)) => {
+                stack.check_size(file, &frame.image)?;
+                match stack.locate(index, &frame.image, config) {
+                    Ok((transform, warnings)) => {
+                        notes = warnings;
+                        placed.push((index, transform));
+                        if two_passes {
+                            stack.fusion.measure(frame.image, transform.as_ref(), false);
+                        } else {
+                            stack
+                                .fusion
+                                .add(index as u32, frame.image, transform.as_ref())?;
+                        }
+                    }
+                    Err(reason) if config.align.abort_abnormal => {
+                        return Err(Error::Stack(format!("{}: {reason}", file.display())));
+                    }
+                    Err(reason) => report.skipped.push((file.clone(), reason)),
+                }
+            }
+            (Some(_), Err(error)) => report.skipped.push((file.clone(), error.to_string())),
+        }
+        advance(file, notes);
+        Ok(())
+    })?;
+    let mut stack = stack.expect("a stack has at least one frame");
+
+    if two_passes {
+        let mut transforms = placed.iter();
+        let order: Vec<usize> = placed.iter().map(|(index, _)| *index).collect();
+        read_ahead(job, &order, config, |index, frame| {
+            let (_, transform) = transforms.next().expect("one entry for every frame");
+            // The weights already contain this frame, so it cannot be left out any more.
+            let image = frame?.image;
+            stack.check_size(&job.frames[index], &image)?;
+            if index == job.reference {
+                stack.fusion.add_reference(index as u32, image)?;
+            } else {
+                stack.fusion.add(index as u32, image, transform.as_ref())?;
+            }
+            advance(&job.frames[index], Vec::new());
+            Ok(())
+        })?;
+    }
+
+    report.used = placed.len();
+    let mut image = stack.fusion.finish()?;
+    if config.stack.denoise_amount > 0.0 {
+        image = denoise(&image, config.stack.denoise_amount);
+    }
+    sharpen(&mut image, config);
+    write_tiff16(&job.output, &image, &stack.metadata)?;
+    Ok(report)
+}
+
+/// Calls `work` for the frames in the given order. The next frame is read meanwhile, which
+/// keeps the processor busy without filling the memory.
+fn read_ahead(
+    job: &StackJob,
+    order: &[usize],
+    config: &Config,
+    mut work: impl FnMut(usize, Result<Frame>) -> Result<()>,
+) -> Result<()> {
     let (sender, receiver) = sync_channel(1);
     std::thread::scope(|scope| {
         scope.spawn(|| {
             // Moved in, so that the receiver notices the end.
             let sender = sender;
-            for &index in &order {
+            for &index in order {
                 let frame = read_frame(&job.frames[index], &config.raw);
                 if sender.send((index, frame)).is_err() {
                     return;
@@ -110,60 +170,10 @@ fn run_on(
         });
         // Dropped before the scope waits for the reader, also in case of an error.
         let frames = receiver;
-        let mut stack: Option<Stack> = None;
-        let mut report = Report::default();
-        for (done, (index, frame)) in frames.iter().enumerate() {
-            let file = &job.frames[index];
-            let mut notes = Vec::new();
-            match (&mut stack, frame) {
-                (None, frame) => {
-                    stack = Some(Stack::new(engine, index, frame?, order.len(), config)?);
-                }
-                (Some(stack), Ok(frame)) => {
-                    let size = (stack.width, stack.height);
-                    if (frame.image.width(), frame.image.height()) != size {
-                        return Err(Error::Stack(format!(
-                            "{}: Bildgröße {} x {} statt {} x {}",
-                            file.display(),
-                            frame.image.width(),
-                            frame.image.height(),
-                            size.0,
-                            size.1
-                        )));
-                    }
-                    match stack.locate(index, &frame.image, config) {
-                        Ok((transform, warnings)) => {
-                            notes = warnings;
-                            stack
-                                .fusion
-                                .add(index as u32, frame.image, transform.as_ref())?;
-                        }
-                        Err(reason) if config.align.abort_abnormal => {
-                            return Err(Error::Stack(format!("{}: {reason}", file.display())));
-                        }
-                        Err(reason) => report.skipped.push((file.clone(), reason)),
-                    }
-                }
-                (Some(_), Err(error)) => report.skipped.push((file.clone(), error.to_string())),
-            }
-            progress(Progress {
-                done: done + 1,
-                total: order.len(),
-                file,
-                notes,
-            });
+        for (index, frame) in frames.iter() {
+            work(index, frame)?;
         }
-        let stack = stack.expect("a stack has at least one frame");
-        report.used = order.len() - report.skipped.len();
-        let mut image = stack.fusion.finish()?;
-        sharpen(&mut image, config);
-        write_tiff16(
-            &job.output,
-            &image,
-            stack.icc_profile.as_deref(),
-            stack.orientation,
-        )?;
-        Ok(report)
+        Ok(())
     })
 }
 
@@ -176,8 +186,7 @@ struct Stack<'a> {
     /// maps to the reference.
     neighbour: Option<(usize, Outline, Transform)>,
     fusion: Fusion<'a>,
-    icc_profile: Option<Vec<u8>>,
-    orientation: u16,
+    metadata: Metadata,
 }
 
 impl<'a> Stack<'a> {
@@ -202,11 +211,27 @@ impl<'a> Stack<'a> {
             reference: Outline::new(&image),
             neighbour: None,
             fusion: Fusion::new(engine, &image, frames, config)?,
-            icc_profile: frame.icc_profile,
-            orientation: frame.orientation,
+            metadata: frame.metadata,
         };
-        stack.fusion.add_reference(index as u32, image)?;
+        if Fusion::needs_measuring(config) {
+            stack.fusion.measure(image, None, true);
+        } else {
+            stack.fusion.add_reference(index as u32, image)?;
+        }
         Ok(stack)
+    }
+
+    fn check_size(&self, file: &Path, image: &Image) -> Result<()> {
+        let (w, h) = (image.width(), image.height());
+        if (w, h) == (self.width, self.height) {
+            return Ok(());
+        }
+        Err(Error::Stack(format!(
+            "{}: Bildgröße {w} x {h} statt {} x {}",
+            file.display(),
+            self.width,
+            self.height
+        )))
     }
 
     /// How the frame maps to the reference, with warnings. None if alignment is off.
@@ -246,7 +271,7 @@ fn sharpen(image: &mut Image, config: &Config) {
     }
     let threshold = config.stack.sharpen_threshold as f32 * 257.0;
     let (w, h) = (image.width(), image.height());
-    let blurred = gaussian::<CHANNELS>(image.data(), w, h, config.stack.sharpen_radius);
+    let blurred = gaussian::<CHANNELS, _>(image.data(), w, h, config.stack.sharpen_radius);
     image
         .data_mut()
         .par_iter_mut()
@@ -262,9 +287,8 @@ fn sharpen(image: &mut Image, config: &Config) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
+    use crate::config::{FloatType, Stacker};
     use crate::metrics::{psnr, ssim};
     use crate::output::write_png16;
     use crate::synth::{SynthConfig, SynthStack, generate};
@@ -400,11 +424,41 @@ mod tests {
     }
 
     #[test]
-    fn missing_features_are_named() {
-        let mut config = Config::default();
-        config.stack.stacker = Stacker::DepthMap;
-        config.stack.denoise_amount = 1.0;
-        let error = check_supported(&config).unwrap_err().to_string();
-        assert!(error.contains("depth_map") && error.contains("denoise"));
+    fn the_remaining_options_work_together() {
+        let stack = generate(&SynthConfig {
+            width: 480,
+            height: 320,
+            ..Default::default()
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let mut job = write_stack(directory.path(), &stack);
+        // A frame that is left out must not confuse the second pass.
+        std::fs::write(&job.frames[1], b"kein Bild").unwrap();
+        let single = psnr(&stack.frames[4], &stack.sharp, 16);
+        let mut check = |name: &str, change: &dyn Fn(&mut Config)| {
+            let mut config = Config::default();
+            change(&mut config);
+            job.output = directory.path().join(format!("{name}.tif"));
+            let mut steps = Vec::new();
+            let report = run(&job, &config, &Engine::Cpu, &mut |p| {
+                steps.push((p.done, p.total));
+            })
+            .unwrap();
+            assert_eq!((report.used, report.skipped.len()), (8, 1));
+            let quality = psnr(&read_tiff(&job.output), &stack.sharp, 16);
+            println!("{name}: {quality:.2} dB, Referenzbild {single:.2} dB");
+            assert!(quality > single + 3.0, "{name}: {quality} {single}");
+            steps.len()
+        };
+        let steps = check("Tiefenkarte", &|c| {
+            c.stack.stacker = Stacker::DepthMap;
+            c.stack.depth_map.energy_gauss_sigma = 2.0;
+        });
+        assert_eq!(steps, 9 + 8);
+        let steps = check("float-64 mit Entrauschen", &|c| {
+            c.stack.pyramid.float_type = FloatType::Float64;
+            c.stack.denoise_amount = 1.0;
+        });
+        assert_eq!(steps, 9);
     }
 }

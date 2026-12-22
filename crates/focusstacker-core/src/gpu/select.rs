@@ -82,6 +82,10 @@ pub fn select(config: &Config, note: &mut dyn FnMut(String)) -> Result<Engine> {
     if config.gpu.backend == Backend::Cpu {
         return Ok(Engine::Cpu);
     }
+    if let Some(option) = config.needs_cpu() {
+        note(format!("Hinweis: {option} rechnet nur auf der CPU"));
+        return Ok(Engine::Cpu);
+    }
     let adapters = adapters(&config.gpu, false);
     let fixed = is_fixed(&config.gpu);
     if adapters.is_empty() {

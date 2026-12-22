@@ -5,12 +5,15 @@
 pub mod align;
 pub mod balance;
 pub mod config;
+pub mod denoise;
+pub mod depth_map;
 pub mod engine;
 pub mod error;
 pub mod filter;
 pub mod gpu;
 pub mod image;
 pub mod input;
+pub mod metadata;
 pub mod metrics;
 pub mod output;
 pub mod pipeline;

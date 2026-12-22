@@ -123,7 +123,7 @@ pub fn generate(config: &SynthConfig) -> SynthStack {
     let blurred: Vec<Image> = (0..=LEVELS)
         .map(|i| {
             let sigma = config.max_blur * i as f64 / LEVELS as f64;
-            Image::from_data(w, h, gaussian::<CHANNELS>(sharp.data(), w, h, sigma))
+            Image::from_data(w, h, gaussian::<CHANNELS, _>(sharp.data(), w, h, sigma))
         })
         .collect();
 

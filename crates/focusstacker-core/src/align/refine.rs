@@ -18,9 +18,9 @@ const STEPS: usize = 15;
 const CONVERGED: f64 = 0.003;
 
 pub struct Level {
-    width: usize,
-    height: usize,
-    gray: Vec<f32>,
+    pub(super) width: usize,
+    pub(super) height: usize,
+    pub(super) gray: Vec<f32>,
 }
 
 /// Local detail of a gray image at several sizes, each half as large as the one before.
@@ -32,10 +32,10 @@ pub fn levels(gray: &[f32], width: usize, height: usize) -> Vec<Level> {
     const SMALLEST: usize = 24;
     let kernel = gaussian_kernel(1.0, 3);
     let detail = |gray: &[f32], width, height| {
-        let area = gaussian::<1>(gray, width, height, AREA);
+        let area = gaussian::<1, _>(gray, width, height, AREA);
         let gray: Vec<f32> = gray.iter().zip(area).map(|(v, a)| v - a).collect();
         let squares: Vec<f32> = gray.iter().map(|v| v * v).collect();
-        let variance = gaussian::<1>(&squares, width, height, AREA);
+        let variance = gaussian::<1, _>(&squares, width, height, AREA);
         let gray = gray
             .iter()
             .zip(variance)
@@ -48,10 +48,10 @@ pub fn levels(gray: &[f32], width: usize, height: usize) -> Vec<Level> {
         }
     };
     let (mut w, mut h) = (width, height);
-    let mut smooth = convolve::<1>(gray, w, h, &kernel);
+    let mut smooth = convolve::<1, _>(gray, w, h, &kernel);
     let mut levels = vec![detail(&smooth, w, h)];
     while w.div_ceil(2).min(h.div_ceil(2)) >= SMALLEST {
-        smooth = reduce::<1>(&smooth, w, h, &kernel);
+        smooth = reduce::<1, _>(&smooth, w, h, &kernel);
         (w, h) = (w.div_ceil(2), h.div_ceil(2));
         levels.push(detail(&smooth, w, h));
     }

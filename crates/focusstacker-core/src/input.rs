@@ -6,16 +6,14 @@ use std::path::Path;
 
 use crate::config::RawConfig;
 use crate::image::Image;
+use crate::metadata::Metadata;
 use crate::raw::RawReader;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub image: Image,
-    pub icc_profile: Option<Vec<u8>>,
-    /// TIFF orientation tag. The pixels are not rotated: a camera that points down may report a
-    /// different orientation for single frames of one stack.
-    pub orientation: u16,
+    pub metadata: Metadata,
 }
 
 pub trait ImageReader: Sync {
@@ -110,8 +108,11 @@ impl ImageReader for PngReader {
         let icc_profile = reader.info().icc_profile.as_ref().map(|icc| icc.to_vec());
         Ok(Frame {
             image: Image::from_data(info.width as usize, info.height as usize, data),
-            icc_profile,
-            orientation: 1,
+            metadata: Metadata {
+                icc_profile,
+                orientation: 1,
+                camera: None,
+            },
         })
     }
 }

@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use rawler::RawImage;
-use rawler::decoders::RawDecodeParams;
+use rawler::decoders::{RawDecodeParams, RawMetadata};
 use rawler::dng::convert::{ConvertParams, convert_raw_file};
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
 use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
@@ -15,6 +15,7 @@ use rawler::rawsource::RawSource;
 use crate::config::{OutputGamma, RawConfig};
 use crate::image::{Image, MAX_VALUE};
 use crate::input::{Frame, ImageReader};
+use crate::metadata::{Metadata, color_profile};
 use crate::{Error, Result};
 
 pub(crate) struct RawReader;
@@ -25,7 +26,7 @@ impl ImageReader for RawReader {
     }
 
     fn read(&self, path: &Path, raw: &RawConfig) -> Result<Frame> {
-        let decode = || -> rawler::Result<(Intermediate, u16)> {
+        let decode = || -> rawler::Result<(Intermediate, RawMetadata)> {
             let source = RawSource::new(path)?;
             let decoder = rawler::get_decoder(&source)?;
             let mut image = decoder.raw_image(&source, &RawDecodeParams::default(), false)?;
@@ -34,12 +35,10 @@ impl ImageReader for RawReader {
             if raw.output_gamma == OutputGamma::Linear {
                 develop.steps.retain(|step| *step != ProcessingStep::SRgb);
             }
-            // `RawImage` always claims the normal orientation for ORF files.
             let metadata = decoder.raw_metadata(&source, &RawDecodeParams::default())?;
-            let orientation = metadata.exif.orientation.unwrap_or(1).max(1);
-            Ok((develop.develop_intermediate(&image)?, orientation))
+            Ok((develop.develop_intermediate(&image)?, metadata))
         };
-        let (developed, orientation) = guarded(path, decode).map_err(|message| Error::Decode {
+        let (developed, metadata) = guarded(path, decode).map_err(|message| Error::Decode {
             path: path.into(),
             message,
         })?;
@@ -57,8 +56,12 @@ impl ImageReader for RawReader {
         let data = data.into_iter().map(|v| v * MAX_VALUE).collect();
         Ok(Frame {
             image: Image::from_data(size.w, size.h, data),
-            icc_profile: None,
-            orientation,
+            metadata: Metadata {
+                icc_profile: Some(color_profile(raw.output_gamma)),
+                // `RawImage` always claims the normal orientation for ORF files.
+                orientation: metadata.exif.orientation.unwrap_or(1).max(1),
+                camera: Some(Box::new(metadata)),
+            },
         })
     }
 }
@@ -274,7 +277,7 @@ mod tests {
         write_orf(&orf, 6, 0.4);
         let raw = RawConfig::default();
         let frame = read_frame(&orf, &raw).unwrap();
-        assert_eq!(frame.orientation, 6);
+        assert_eq!(frame.metadata.orientation, 6);
         // sRGB value of 40 % linear light
         let expected = (1.055 * 0.4f32.powf(1.0 / 2.4) - 0.055) * MAX_VALUE;
         for value in centre(&frame) {
@@ -295,7 +298,7 @@ mod tests {
         let dng = dir.path().join("P1010001.dng");
         convert_to_dng(&orf, &dng, &raw).unwrap();
         let copy = read_frame(&dng, &raw).unwrap();
-        assert_eq!(copy.orientation, 6);
+        assert_eq!(copy.metadata.orientation, 6);
         assert_eq!(
             (copy.image.width(), copy.image.height()),
             (frame.image.width(), frame.image.height())

@@ -490,6 +490,23 @@ impl Config {
             + "\n"
     }
 
+    /// The option that rules out the graphics card, if there is one.
+    pub fn needs_cpu(&self) -> Option<&'static str> {
+        let color = !matches!(
+            self.balance.channel,
+            BalanceChannel::Lumi | BalanceChannel::Rgb
+        );
+        if self.stack.stacker == Stacker::DepthMap {
+            Some("stack.stacker = \"depth_map\"")
+        } else if self.stack.pyramid.float_type == FloatType::Float64 {
+            Some("stack.pyramid.float_type = \"float-64\"")
+        } else if self.balance.enabled && color {
+            Some("balance.channel = HSV, HLS oder LAB")
+        } else {
+            None
+        }
+    }
+
     /// Checks everything at once, so that one run shows all mistakes.
     pub fn validate(&self) -> Result<()> {
         let mut errors = Vec::new();

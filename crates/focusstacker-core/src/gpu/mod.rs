@@ -12,7 +12,7 @@ use wgpu::util::DeviceExt;
 use wgpu::{BufferUsages, PollType};
 
 use crate::balance::{Balance, Curve, Small, shrink_factor};
-use crate::config::{BalanceChannel, BorderMode, Config, Interpolation};
+use crate::config::{BorderMode, Config, Interpolation};
 use crate::filter::gaussian_kernel;
 use crate::image::{CHANNELS, Image, MAX_VALUE};
 use crate::pyramid::{Base, guided, kernel, level_sizes};
@@ -166,13 +166,8 @@ impl Gpu {
         frames: usize,
         config: &Config,
     ) -> Option<String> {
-        if config.balance.enabled
-            && !matches!(
-                config.balance.channel,
-                BalanceChannel::Lumi | BalanceChannel::Rgb
-            )
-        {
-            return Some("balance.channel: HSV, HLS und LAB rechnen nur auf der CPU".into());
+        if let Some(option) = config.needs_cpu() {
+            return Some(format!("{option} rechnet nur auf der CPU"));
         }
         let sizes = level_sizes(width, height, &config.stack.pyramid);
         let (w, h) = sizes[sizes.len() - 1];
@@ -237,7 +232,7 @@ pub struct GpuFusion<'a> {
     gpu: &'a Gpu,
     config: Config,
     levels: Vec<Level>,
-    base: Base,
+    base: Base<f32>,
     source: wgpu::Buffer,
     moved: wgpu::Buffer,
     rows: wgpu::Buffer,
@@ -291,7 +286,7 @@ impl<'a> GpuFusion<'a> {
             moved: gpu.buffer(CHANNELS * pixels),
             rows: gpu.buffer(pixels),
             score: gpu.buffer(pixels),
-            pyramid_kernel: gpu.buffer_with(&kernel(pyramid)),
+            pyramid_kernel: gpu.buffer_with(&kernel::<f32>(pyramid)),
             halo_kernel: gpu.buffer_with(&gaussian_kernel(
                 halo_sigma,
                 (4.0 * halo_sigma).ceil() as usize,
@@ -664,7 +659,7 @@ impl<'a> GpuFusion<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{BalanceConfig, CorrectionMap};
+    use crate::config::{BalanceChannel, BalanceConfig, CorrectionMap};
     use crate::engine::{Engine, Fusion};
     use crate::synth::{SynthConfig, SynthStack, generate};
 

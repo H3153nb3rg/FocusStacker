@@ -1,7 +1,66 @@
 //! Separable filters and resampling by whole factors. Data is interleaved with `C` channels.
 //! Borders are mirrored without repeating the edge pixel (`BORDER_REFLECT_101` in OpenCV).
 
+use std::iter::Sum;
+use std::ops::{Add, AddAssign, Div, Mul, Sub, SubAssign};
+
 use rayon::prelude::*;
+
+/// Accuracy of the arithmetic: `f32` or `f64`.
+pub trait Real:
+    Copy
+    + Default
+    + PartialOrd
+    + Send
+    + Sync
+    + 'static
+    + Add<Output = Self>
+    + Sub<Output = Self>
+    + Mul<Output = Self>
+    + Div<Output = Self>
+    + AddAssign
+    + SubAssign
+    + Sum
+{
+    fn from_f64(value: f64) -> Self;
+    fn to_f64(self) -> f64;
+
+    fn zero_or_more(self) -> Self {
+        if self > Self::default() {
+            self
+        } else {
+            Self::default()
+        }
+    }
+}
+
+impl Real for f32 {
+    fn from_f64(value: f64) -> Self {
+        value as f32
+    }
+
+    fn to_f64(self) -> f64 {
+        self.into()
+    }
+}
+
+impl Real for f64 {
+    fn from_f64(value: f64) -> Self {
+        value
+    }
+
+    fn to_f64(self) -> f64 {
+        self
+    }
+}
+
+/// The values with another accuracy.
+pub(crate) fn convert<A: Real, B: Real>(data: &[A]) -> Vec<B> {
+    data.par_iter()
+        .with_min_len(4096)
+        .map(|v| B::from_f64(v.to_f64()))
+        .collect()
+}
 
 pub(crate) fn mirror(i: isize, n: usize) -> usize {
     if n == 1 {
@@ -13,36 +72,42 @@ pub(crate) fn mirror(i: isize, n: usize) -> usize {
 }
 
 /// Convolution with the odd, symmetric `kernel` in both directions.
-pub fn convolve<const C: usize>(data: &[f32], w: usize, h: usize, kernel: &[f32]) -> Vec<f32> {
-    sampled::<C>(data, w, h, kernel, 1)
+pub fn convolve<const C: usize, T: Real>(data: &[T], w: usize, h: usize, kernel: &[T]) -> Vec<T> {
+    sampled::<C, T>(data, w, h, [kernel, kernel], 1)
+}
+
+/// Convolution of a single channel with different kernels of the same length for x and y.
+pub fn separable<T: Real>(data: &[T], w: usize, h: usize, x: &[T], y: &[T]) -> Vec<T> {
+    sampled::<1, T>(data, w, h, [x, y], 1)
 }
 
 /// Convolution that keeps every second row and column.
-pub fn reduce<const C: usize>(data: &[f32], w: usize, h: usize, kernel: &[f32]) -> Vec<f32> {
-    sampled::<C>(data, w, h, kernel, 2)
+pub fn reduce<const C: usize, T: Real>(data: &[T], w: usize, h: usize, kernel: &[T]) -> Vec<T> {
+    sampled::<C, T>(data, w, h, [kernel, kernel], 2)
 }
 
-fn sampled<const C: usize>(
-    data: &[f32],
+fn sampled<const C: usize, T: Real>(
+    data: &[T],
     w: usize,
     h: usize,
-    kernel: &[f32],
+    [kernel, vertical]: [&[T]; 2],
     step: usize,
-) -> Vec<f32> {
+) -> Vec<T> {
     assert_eq!(data.len(), w * h * C);
+    assert_eq!(kernel.len(), vertical.len());
     let radius = kernel.len() / 2;
     let (rw, rh) = (w.div_ceil(step), h.div_ceil(step));
-    let mut result = vec![0.0; rw * rh * C];
+    let mut result = vec![T::default(); rw * rh * C];
     result.par_chunks_mut(rw * C).enumerate().for_each_init(
-        || vec![0.0f32; (w + 2 * radius) * C],
+        || vec![T::default(); (w + 2 * radius) * C],
         |padded, (row, out)| {
             let y = (row * step) as isize;
             let middle = radius * C..(radius + w) * C;
-            padded[middle.clone()].fill(0.0);
-            for (k, offset) in kernel.iter().zip(-(radius as isize)..) {
+            padded[middle.clone()].fill(T::default());
+            for (&k, offset) in vertical.iter().zip(-(radius as isize)..) {
                 let line = mirror(y + offset, h) * w * C;
                 for (p, v) in padded[middle.clone()].iter_mut().zip(&data[line..]) {
-                    *p += k * v;
+                    *p += k * *v;
                 }
             }
             for i in 1..=radius {
@@ -52,16 +117,16 @@ fn sampled<const C: usize>(
                 padded.copy_within(right..right + C, (radius + w - 1 + i) * C);
             }
             if step == 1 {
-                out.fill(0.0);
-                for (i, k) in kernel.iter().enumerate() {
+                out.fill(T::default());
+                for (i, &k) in kernel.iter().enumerate() {
                     for (o, v) in out.iter_mut().zip(&padded[i * C..]) {
-                        *o += k * v;
+                        *o += k * *v;
                     }
                 }
             } else {
                 for (x, o) in out.as_chunks_mut::<C>().0.iter_mut().enumerate() {
-                    let mut sum = [0.0; C];
-                    for (k, p) in kernel.iter().zip(padded[x * step * C..].as_chunks::<C>().0) {
+                    let mut sum = [T::default(); C];
+                    for (&k, p) in kernel.iter().zip(padded[x * step * C..].as_chunks::<C>().0) {
                         for c in 0..C {
                             sum[c] += k * p[c];
                         }
@@ -76,15 +141,15 @@ fn sampled<const C: usize>(
 
 /// Inverse of the size change of `reduce`: zeros between the pixels, then a convolution with four
 /// times the 5-tap `kernel`, cut to `w` x `h`.
-pub fn expand<const C: usize>(data: &[f32], w: usize, h: usize, kernel: &[f32; 5]) -> Vec<f32> {
+pub fn expand<const C: usize, T: Real>(data: &[T], w: usize, h: usize, kernel: &[T; 5]) -> Vec<T> {
     let (sw, sh) = (w.div_ceil(2), h.div_ceil(2));
     assert_eq!(data.len(), sw * sh * C);
-    let (outer, inner, centre) = (2.0 * kernel[0], 2.0 * kernel[1], 2.0 * kernel[2]);
+    let [outer, inner, centre, ..] = kernel.map(|k| k + k);
     let line = |y: usize| &data[y * sw * C..(y + 1) * sw * C];
-    let mut result = vec![0.0; w * h * C];
+    let mut result = vec![T::default(); w * h * C];
     result.par_chunks_mut(w * C).enumerate().for_each_init(
         // One more pixel at each end.
-        || vec![0.0f32; (sw + 2) * C],
+        || vec![T::default(); (sw + 2) * C],
         |row, (y, out)| {
             let i = y / 2;
             let (here, next) = (line(i), line((i + 1).min(sh - 1)));
@@ -118,11 +183,11 @@ pub fn expand<const C: usize>(data: &[f32], w: usize, h: usize, kernel: &[f32; 5
     result
 }
 
-pub fn gaussian<const C: usize>(data: &[f32], w: usize, h: usize, sigma: f64) -> Vec<f32> {
+pub fn gaussian<const C: usize, T: Real>(data: &[T], w: usize, h: usize, sigma: f64) -> Vec<T> {
     if sigma <= 0.0 {
         return data.to_vec();
     }
-    convolve::<C>(
+    convolve::<C, _>(
         data,
         w,
         h,
@@ -130,12 +195,12 @@ pub fn gaussian<const C: usize>(data: &[f32], w: usize, h: usize, sigma: f64) ->
     )
 }
 
-pub(crate) fn gaussian_kernel(sigma: f64, radius: usize) -> Vec<f32> {
+pub(crate) fn gaussian_kernel<T: Real>(sigma: f64, radius: usize) -> Vec<T> {
     let weights: Vec<f64> = (0..=2 * radius)
         .map(|i| (-(i as f64 - radius as f64).powi(2) / (2.0 * sigma * sigma)).exp())
         .collect();
     let sum: f64 = weights.iter().sum();
-    weights.iter().map(|k| (k / sum) as f32).collect()
+    weights.iter().map(|k| T::from_f64(k / sum)).collect()
 }
 
 /// Shrinks by the whole factor `step`: means of `step` x `step` blocks, or with `fast` single
@@ -222,12 +287,12 @@ mod tests {
         for (w, h) in [(13, 8), (8, 13), (2, 3), (1, 5)] {
             let data = noise(w * h);
             let expected = plain(&data, w, h, &KERNEL);
-            close(&convolve::<1>(&data, w, h, &KERNEL), &expected);
+            close(&convolve::<1, _>(&data, w, h, &KERNEL), &expected);
             let even: Vec<f32> = (0..w * h)
                 .filter(|i| i % w % 2 == 0 && i / w % 2 == 0)
                 .map(|i| expected[i])
                 .collect();
-            close(&reduce::<1>(&data, w, h, &KERNEL), &even);
+            close(&reduce::<1, _>(&data, w, h, &KERNEL), &even);
 
             let (sw, sh) = (w.div_ceil(2), h.div_ceil(2));
             let small = noise(sw * sh);
@@ -239,7 +304,7 @@ mod tests {
             let expected: Vec<f32> = (0..w * h)
                 .map(|i| 4.0 * full[i / w * 2 * sw + i % w])
                 .collect();
-            close(&expand::<1>(&small, w, h, &KERNEL), &expected);
+            close(&expand::<1, _>(&small, w, h, &KERNEL), &expected);
         }
     }
 
@@ -248,8 +313,8 @@ mod tests {
         let (w, h) = (9, 7);
         let data = noise(w * h);
         let triple: Vec<f32> = data.iter().flat_map(|v| [*v, 2.0 * v, 0.0]).collect();
-        let single = convolve::<1>(&data, w, h, &KERNEL);
-        let result = convolve::<3>(&triple, w, h, &KERNEL);
+        let single = convolve::<1, _>(&data, w, h, &KERNEL);
+        let result = convolve::<3, _>(&triple, w, h, &KERNEL);
         for (p, v) in result.as_chunks::<3>().0.iter().zip(single) {
             assert!((p[0] - v).abs() < 0.01 && (p[1] - 2.0 * v).abs() < 0.01 && p[2] == 0.0);
         }

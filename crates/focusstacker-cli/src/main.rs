@@ -97,9 +97,6 @@ fn run(args: &Args) -> Result<ExitCode, String> {
         println!("Gewählt: {}", engine.name());
         return Ok(ExitCode::SUCCESS);
     }
-    if !args.dng_only {
-        pipeline::check_supported(&config).map_err(|e| e.to_string())?;
-    }
     config.raw.save_dng |= args.save_dng || args.dng_only;
     let options = PlanOptions {
         recursive: args.recursive,

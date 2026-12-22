@@ -3,6 +3,7 @@
 
 mod features;
 mod fit;
+mod phase;
 mod refine;
 
 use std::collections::HashMap;
@@ -79,7 +80,16 @@ pub fn align(
     config: &AlignConfig,
 ) -> Result<Alignment, String> {
     let mut warnings = Vec::new();
-    let from_features = by_features(frame, target, config, &mut warnings);
+    let mut from_features = by_features(frame, target, config, &mut warnings);
+    if from_features.is_none() && config.phase_corr_fallback {
+        match by_phase(frame, target, config) {
+            Ok(transform) => {
+                warnings.push("Verschiebung aus Phasenkorrelation".into());
+                from_features = Some((transform, 0));
+            }
+            Err(reason) => warnings.push(reason),
+        }
+    }
     if !config.direct_refine {
         return match from_features {
             Some((transform, matches)) => Ok(Alignment {
@@ -116,7 +126,7 @@ pub fn align(
             warnings,
         }),
         (_, Some(_)) => {
-            warnings.push("Verfeinerung ohne Erfolg, es bleibt bei den Merkmalen".into());
+            warnings.push("Verfeinerung ohne Erfolg, die erste Schätzung bleibt".into());
             Ok(Alignment {
                 transform: start,
                 matches,
@@ -157,6 +167,22 @@ fn by_features(
         }
     }
     None
+}
+
+fn by_phase(
+    frame: &mut Outline,
+    target: &mut Outline,
+    config: &AlignConfig,
+) -> Result<Transform, String> {
+    let step = automatic_subsample(frame.width, frame.height, config);
+    let (a, b) = (&frame.levels(step)[0], &target.levels(step)[0]);
+    let (x, y) = phase::shift(&a.gray, &b.gray, a.width, a.height)
+        .map_err(|e| e.to_string())?
+        .ok_or("Phasenkorrelation: keine eindeutige Verschiebung")?;
+    let small = Transform::affine([1.0, 0.0, x, 0.0, 1.0, y]);
+    let transform = small.enlarged(f64::from(step), subsample_offset(step as usize, false));
+    fit::check(&transform, frame.width, frame.height, config.transform)?;
+    Ok(transform)
 }
 
 fn automatic_subsample(width: usize, height: usize, config: &AlignConfig) -> u32 {
@@ -266,6 +292,45 @@ mod tests {
             let error = worst_error(&config, &synth);
             assert!(error < limit, "{transform:?} 1/{subsample}: {error}");
         }
+    }
+
+    #[test]
+    fn phase_correlation_finds_large_shifts() {
+        let stack = generate(&SynthConfig {
+            width: 700,
+            height: 500,
+            frames: 1,
+            noise: 0.0,
+            ..Default::default()
+        });
+        let cut = |x0: usize, y0: usize| {
+            let data = (0..400 * 300)
+                .flat_map(|i| stack.sharp.pixel(x0 + i % 400, y0 + i / 400))
+                .collect();
+            Image::from_data(400, 300, data)
+        };
+        let config = AlignConfig {
+            // More than there can be: features always fail.
+            min_good_matches: 1_000_000,
+            phase_corr_fallback: true,
+            ..Default::default()
+        };
+        for direct_refine in [false, true] {
+            let config = AlignConfig {
+                direct_refine,
+                ..config.clone()
+            };
+            let mut frame = Outline::new(&cut(100, 80));
+            let found = align(&mut frame, &mut Outline::new(&cut(125, 65)), &config).unwrap();
+            let (x, y) = found.transform.apply(200.0, 150.0);
+            assert!(
+                (x - 175.0).abs() < 0.5 && (y - 165.0).abs() < 0.5,
+                "{x} {y}"
+            );
+        }
+        let flat = Image::from_data(400, 300, vec![9000.0; 400 * 300 * 3]);
+        let mut target = Outline::new(&flat);
+        assert!(align(&mut Outline::new(&cut(100, 80)), &mut target, &config).is_err());
     }
 
     #[test]

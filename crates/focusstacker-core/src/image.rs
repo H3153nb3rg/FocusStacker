@@ -1,5 +1,7 @@
 use rayon::prelude::*;
 
+use crate::filter::Real;
+
 /// Interleaved RGB image. Values use the 16-bit scale (0 to 65535) in floating point, so that
 /// intermediate steps neither round nor clip.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,7 +73,7 @@ impl Image {
 }
 
 /// Luminance of interleaved RGB with the weights that OpenCV uses for grayscale conversion.
-pub fn luminance(data: &[f32]) -> Vec<f32> {
+pub fn luminance<T: Real>(data: &[T]) -> Vec<T> {
     data.as_chunks::<CHANNELS>()
         .0
         .par_iter()
@@ -80,6 +82,6 @@ pub fn luminance(data: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-pub fn gray(p: &[f32; CHANNELS]) -> f32 {
-    0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
+pub fn gray<T: Real>(p: &[T; CHANNELS]) -> T {
+    T::from_f64(0.299) * p[0] + T::from_f64(0.587) * p[1] + T::from_f64(0.114) * p[2]
 }
