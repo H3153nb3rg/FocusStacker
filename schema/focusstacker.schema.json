@@ -82,6 +82,13 @@
         "reference_index": 0,
         "resample": 1,
         "reverse_order": false,
+        "split": {
+          "enabled": false,
+          "max_gap": 5.0,
+          "method": "auto",
+          "min_frames": 3,
+          "name_prefix": "Stack-"
+        },
         "step_process": true
       }
     },
@@ -570,6 +577,16 @@
           "type": "boolean",
           "default": false
         },
+        "split": {
+          "$ref": "#/$defs/SplitConfig",
+          "default": {
+            "enabled": false,
+            "max_gap": 5.0,
+            "method": "auto",
+            "min_frames": 3,
+            "name_prefix": "Stack-"
+          }
+        },
         "step_process": {
           "description": "Jedes Bild am Nachbarn statt direkt am Referenzbild ausrichten.",
           "type": "boolean",
@@ -669,7 +686,7 @@
       "additionalProperties": false
     },
     "RawConfig": {
-      "description": "Entwicklung von RAW-Aufnahmen (ORF und DNG).",
+      "description": "Entwicklung von RAW-Aufnahmen (ORF, ARW und DNG).",
       "type": "object",
       "properties": {
         "dng_embed_original": {
@@ -694,6 +711,53 @@
       "enum": [
         "NONE",
         "IRLS"
+      ]
+    },
+    "SplitConfig": {
+      "description": "Aufnahmen eines Verzeichnisses in mehrere Stapel trennen.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "max_gap": {
+          "description": "Ohne Zähler: längste Pause in Sekunden zwischen zwei Aufnahmen eines Stapels, zusätzlich\nzur Belichtungszeit.",
+          "type": "number",
+          "format": "double",
+          "default": 5.0
+        },
+        "method": {
+          "$ref": "#/$defs/SplitMethod",
+          "default": "auto"
+        },
+        "min_frames": {
+          "description": "Weniger Aufnahmen hintereinander gelten als Einzelbilder und bleiben unbeachtet.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 3,
+          "minimum": 0
+        },
+        "name_prefix": {
+          "description": "Das Ergebnis heißt wie die erste Aufnahme mit diesem Text davor.",
+          "type": "string",
+          "default": "Stack-"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SplitMethod": {
+      "oneOf": [
+        {
+          "description": "Der Zähler für Focus Bracketing bei Olympus und OM System, sonst die Zeit.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Immer die Zeit, auch für von Hand aufgenommene Stapel mit Olympus.",
+          "type": "string",
+          "const": "time"
+        }
       ]
     },
     "StackConfig": {

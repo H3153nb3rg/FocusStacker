@@ -1,4 +1,4 @@
-//! Olympus ORF and DNG files, decoded and developed by `rawler`.
+//! Olympus ORF, Sony ARW and DNG files, decoded and developed by `rawler`.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -26,7 +26,7 @@ pub(crate) struct RawReader;
 
 impl ImageReader for RawReader {
     fn extensions(&self) -> &'static [&'static str] {
-        &["orf", "dng"]
+        &["orf", "dng", "arw"]
     }
 
     fn read(&self, path: &Path, raw: &RawConfig, times: &Times) -> Result<Frame> {

@@ -20,6 +20,8 @@ pub mod pipeline;
 pub mod plan;
 pub mod pyramid;
 pub mod raw;
+pub mod shot;
+pub mod split;
 pub mod synth;
 pub mod timing;
 pub mod transform;

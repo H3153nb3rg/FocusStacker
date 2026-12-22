@@ -36,6 +36,10 @@ struct Args {
     #[arg(short, long)]
     recursive: bool,
 
+    /// Alle Aufnahmen eines Verzeichnisses in Stapel trennen (wie "input.split" in der JSON-Datei)
+    #[arg(long)]
+    split: bool,
+
     /// Vorhandene Dateien ersetzen
     #[arg(long)]
     overwrite: bool,
@@ -104,6 +108,7 @@ fn run(args: &Args) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     config.raw.save_dng |= args.save_dng || args.dng_only;
+    config.input.split.enabled |= args.split;
     let options = PlanOptions {
         recursive: args.recursive,
         // An existing TIFF says nothing about the DNG files.
@@ -249,6 +254,12 @@ fn print_plan(plan: &Plan) {
                 .unwrap_or_default()
                 .to_string_lossy(),
             job.output.display()
+        );
+    }
+    if !plan.singles.is_empty() {
+        println!(
+            "{} Einzelbilder gehören zu keinem Stapel",
+            plan.singles.len()
         );
     }
     for job in &plan.skipped {

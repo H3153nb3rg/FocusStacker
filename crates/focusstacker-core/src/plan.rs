@@ -5,11 +5,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::config::InputConfig;
+use crate::split::split;
 use crate::{Error, Result, input};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StackJob {
-    /// Name of the input directory, also the name of the result.
+    /// Name of the input directory or, after separation, of the first photo. Also the name of
+    /// the result.
     pub name: String,
     pub directory: PathBuf,
     pub frames: Vec<PathBuf>,
@@ -30,6 +32,8 @@ pub struct Plan {
     pub jobs: Vec<StackJob>,
     /// Stacks whose result exists already.
     pub skipped: Vec<StackJob>,
+    /// Photos that belong to no stack, only if stacks are separated.
+    pub singles: Vec<PathBuf>,
 }
 
 /// Plans all stacks before any work starts, so that conflicts show up immediately.
@@ -71,24 +75,6 @@ pub fn plan(
     let mut names: HashMap<String, PathBuf> = HashMap::new();
     let mut plan = Plan::default();
     for directory in found {
-        let name = directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| {
-                Error::Plan(format!(
-                    "{}: Verzeichnisname eignet sich nicht als Dateiname",
-                    directory.display()
-                ))
-            })?
-            .to_string();
-        // Windows does not distinguish case in file names.
-        if let Some(other) = names.insert(name.to_lowercase(), directory.clone()) {
-            return Err(Error::Plan(format!(
-                "Zwei Verzeichnisse ergeben denselben Dateinamen {name}.tif:\n  {}\n  {}",
-                other.display(),
-                directory.display()
-            )));
-        }
         let all = images(&directory)?;
         // ORF and DNG side by side are usually the same shots: stacking both would count every
         // frame twice.
@@ -100,21 +86,51 @@ pub fn plan(
                 formats.into_iter().collect::<Vec<_>>().join(", ")
             )));
         }
-        let frames = select(all, config);
-        let reference = reference_index(frames.len(), config.reference_index)
-            .map_err(|message| Error::Plan(format!("{}: {message}", directory.display())))?;
-        let job = StackJob {
-            // Not `with_extension`, which would cut "käfer.v2" down to "käfer".
-            output: output.join(format!("{name}.tif")),
-            name,
-            directory,
-            frames,
-            reference,
-        };
-        if job.output.exists() && !options.overwrite {
-            plan.skipped.push(job);
+        let mut stacks = Vec::new();
+        if config.split.enabled {
+            let split = split(all, &config.split);
+            plan.singles.extend(split.singles);
+            for frames in split.stacks {
+                // The first photo identifies the stack, so that a later run finds its result.
+                let first = frames[0].file_stem().and_then(|name| name.to_str());
+                let name = first.map(|name| format!("{}{name}", config.split.name_prefix));
+                stacks.push((name, frames));
+            }
         } else {
-            plan.jobs.push(job);
+            let name = directory.file_name().and_then(|name| name.to_str());
+            stacks.push((name.map(String::from), all));
+        }
+        for (name, frames) in stacks {
+            let name = name.ok_or_else(|| {
+                Error::Plan(format!(
+                    "{}: Name eignet sich nicht als Dateiname",
+                    directory.display()
+                ))
+            })?;
+            // Windows does not distinguish case in file names.
+            if let Some(other) = names.insert(name.to_lowercase(), directory.clone()) {
+                return Err(Error::Plan(format!(
+                    "Zwei Stapel ergeben denselben Dateinamen {name}.tif:\n  {}\n  {}",
+                    other.display(),
+                    directory.display()
+                )));
+            }
+            let frames = select(frames, config);
+            let reference = reference_index(frames.len(), config.reference_index)
+                .map_err(|message| Error::Plan(format!("{name}: {message}")))?;
+            let job = StackJob {
+                // Not `with_extension`, which would cut "käfer.v2" down to "käfer".
+                output: output.join(format!("{name}.tif")),
+                name,
+                directory: directory.clone(),
+                frames,
+                reference,
+            };
+            if job.output.exists() && !options.overwrite {
+                plan.skipped.push(job);
+            } else {
+                plan.jobs.push(job);
+            }
         }
     }
     Ok(plan)

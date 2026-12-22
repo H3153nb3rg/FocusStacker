@@ -56,6 +56,43 @@ pub struct InputConfig {
     pub reference_index: i32,
     /// Jedes Bild am Nachbarn statt direkt am Referenzbild ausrichten.
     pub step_process: bool,
+    pub split: SplitConfig,
+}
+
+/// Aufnahmen eines Verzeichnisses in mehrere Stapel trennen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SplitConfig {
+    pub enabled: bool,
+    pub method: SplitMethod,
+    /// Ohne Zähler: längste Pause in Sekunden zwischen zwei Aufnahmen eines Stapels, zusätzlich
+    /// zur Belichtungszeit.
+    pub max_gap: f64,
+    /// Weniger Aufnahmen hintereinander gelten als Einzelbilder und bleiben unbeachtet.
+    pub min_frames: u32,
+    /// Das Ergebnis heißt wie die erste Aufnahme mit diesem Text davor.
+    pub name_prefix: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SplitMethod {
+    /// Der Zähler für Focus Bracketing bei Olympus und OM System, sonst die Zeit.
+    Auto,
+    /// Immer die Zeit, auch für von Hand aufgenommene Stapel mit Olympus.
+    Time,
+}
+
+impl Default for SplitConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            method: SplitMethod::Auto,
+            max_gap: 5.0,
+            min_frames: 3,
+            name_prefix: "Stack-".into(),
+        }
+    }
 }
 
 impl Default for InputConfig {
@@ -65,6 +102,7 @@ impl Default for InputConfig {
             reverse_order: false,
             reference_index: 0,
             step_process: true,
+            split: SplitConfig::default(),
         }
     }
 }
@@ -77,7 +115,7 @@ pub enum OutputGamma {
     Linear,
 }
 
-/// Entwicklung von RAW-Aufnahmen (ORF und DNG).
+/// Entwicklung von RAW-Aufnahmen (ORF, ARW und DNG).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct RawConfig {
@@ -524,6 +562,18 @@ impl Config {
         check(
             self.input.reference_index >= -1,
             "input.reference_index: -1, 0 oder eine Bildnummer ab 1",
+        );
+        let split = &self.input.split;
+        check(split.max_gap >= 0.0, "input.split.max_gap: nicht negativ");
+        check(
+            split.min_frames >= 1,
+            "input.split.min_frames: mindestens 1",
+        );
+        check(
+            !split
+                .name_prefix
+                .contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']),
+            "input.split.name_prefix: nur Zeichen, die in Dateinamen erlaubt sind",
         );
         check(
             self.gpu.memory_limit.is_none_or(|gib| gib > 0.0),
