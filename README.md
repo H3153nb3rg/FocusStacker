@@ -6,11 +6,11 @@ Die funktionale Vorlage ist [shinestacker](https://github.com/lucalista/shinesta
 
 ## Stand
 
-Etappe 3 von 5: Das Programm richtet Stapel aus, gleicht die Helligkeit ab und verschmilzt sie mit der Pyramidenmethode, wahlweise auf der Grafikkarte oder der CPU. Die GPU-Berechnung ist bisher nur mit simulierten Grafikkarten geprüft, **nicht auf echten Karten von AMD oder NVIDIA**.
+Etappe 4 von 5: Das Programm richtet Stapel aus, gleicht die Helligkeit ab und verschmilzt sie mit der Pyramidenmethode, wahlweise auf der Grafikkarte oder der CPU. Die GPU-Berechnung ist bisher nur mit simulierten Grafikkarten geprüft, **nicht auf echten Karten von AMD oder NVIDIA**.
 
 Diese Optionen kennt die JSON-Datei schon, sie sind aber noch nicht eingebaut. Das Programm bricht dann vor dem Start mit einer Meldung ab: `depth_map`, `float-64`, `denoise_amount` und `phase_corr_fallback`.
 
-ORF und DNG sind bisher nur mit einer künstlich erzeugten Datei der E-M1 Mark III getestet, nicht mit echten Aufnahmen.
+ORF ist mit einem echten Stapel der E-M1 Mark III geprüft (36 Aufnahmen), DNG mit einer künstlich erzeugten Datei.
 
 ## Benutzung
 
@@ -54,6 +54,10 @@ focusstacker -o ergebnisse --save-dng aufnahmen/kaefer    # stacken und DNG beha
 Die Dateien liegen danach in `ergebnisse/kaefer_dng`. In der JSON-Datei heißen die Optionen `raw.save_dng` und `raw.dng_embed_original`, letztere bettet die ORF-Datei unverändert ein.
 
 Ein Stapel darf nur ein Bildformat enthalten, sonst würden ORF und DNG derselben Aufnahme doppelt zählen. JPEG-Dateien im Verzeichnis werden nicht beachtet.
+
+Die Entwicklung ist neutral, ohne die Bildstile der Kamera. Das Ergebnis wirkt deshalb flacher als ein JPEG der Kamera. Überbelichtete Stellen werden weiß.
+
+Wurden alle Bilder mit derselben manuellen Belichtung aufgenommen, ist `"balance": { "enabled": false }` besser: Der Helligkeitsabgleich kann einen rein weißen Hintergrund sonst um bis zu ein Prozent abdunkeln.
 
 ## Konfiguration
 

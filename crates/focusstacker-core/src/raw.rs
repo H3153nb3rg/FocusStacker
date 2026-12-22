@@ -5,9 +5,11 @@ use std::io::{BufWriter, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
+use rawler::RawImage;
 use rawler::decoders::RawDecodeParams;
 use rawler::dng::convert::{ConvertParams, convert_raw_file};
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
+use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
 
 use crate::config::{OutputGamma, RawConfig};
@@ -26,7 +28,8 @@ impl ImageReader for RawReader {
         let decode = || -> rawler::Result<(Intermediate, u16)> {
             let source = RawSource::new(path)?;
             let decoder = rawler::get_decoder(&source)?;
-            let image = decoder.raw_image(&source, &RawDecodeParams::default(), false)?;
+            let mut image = decoder.raw_image(&source, &RawDecodeParams::default(), false)?;
+            limit_highlights(&mut image)?;
             let mut develop = RawDevelop::default();
             if raw.output_gamma == OutputGamma::Linear {
                 develop.steps.retain(|step| *step != ProcessingStep::SRgb);
@@ -58,6 +61,40 @@ impl ImageReader for RawReader {
             orientation,
         })
     }
+}
+
+/// Limits every color to the brightness at which the first one saturates.
+///
+/// White balance amplifies red and blue. Where green is saturated they would exceed it, and
+/// overexposed white areas would turn pink.
+fn limit_highlights(image: &mut RawImage) -> rawler::Result<()> {
+    let balance = image.wb_coeffs;
+    let smallest = balance[..3].iter().copied().fold(f32::INFINITY, f32::min);
+    if balance[..3].iter().any(|v| !v.is_finite()) || smallest <= 0.0 {
+        return Ok(());
+    }
+    image.wb_coeffs = balance.map(|v| v / smallest);
+    let limits = image.wb_coeffs.map(|v| 1.0 / v);
+    // Black becomes 0 and white 1. Developing repeats this without effect.
+    image.apply_scaling()?;
+    let color_at: Box<dyn Fn(usize, usize) -> usize> = match &image.photometric {
+        RawPhotometricInterpretation::Cfa(config) if config.cfa.is_rgb() => {
+            let cfa = config.cfa.clone();
+            Box::new(move |row, column| cfa.color_at(row, column))
+        }
+        RawPhotometricInterpretation::LinearRaw if image.cpp == 3 => {
+            Box::new(|_, column| column % 3)
+        }
+        _ => return Ok(()),
+    };
+    if let RawImageData::Float(data) = &mut image.data {
+        for (row, line) in data.chunks_mut(image.width * image.cpp).enumerate() {
+            for (column, value) in line.iter_mut().enumerate() {
+                *value = value.min(limits[color_at(row, column)]);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Converts a raw file to DNG with lossless compression.
@@ -145,17 +182,22 @@ mod tests {
         head
     }
 
-    /// A minimal uncompressed ORF of an E-M1 Mark III showing an evenly grey surface: the red and
+    /// A minimal uncompressed ORF of an E-M1 Mark III showing an evenly grey surface
+    /// that reflects the share `light` of white: the red and
     /// blue pixels are darker by exactly the white balance factors 2.0 and 1.6.
-    fn write_orf(path: &Path, orientation: u16) {
+    fn write_orf(path: &Path, orientation: u16, light: f64) {
         const BLACK: u16 = 256;
-        let level = |fraction: f64| BLACK + (fraction * f64::from(4000 - BLACK)).round() as u16;
+        let level = |fraction: f64| {
+            (f64::from(BLACK) + fraction * f64::from(4000 - BLACK))
+                .round()
+                .min(4095.0) as u16
+        };
         let pixels: Vec<u8> = (0..WIDTH * HEIGHT)
             .flat_map(|i| {
                 let value = match (i / WIDTH % 2, i % WIDTH % 2) {
-                    (0, 0) => level(0.4 / 2.0),
-                    (1, 1) => level(0.4 / 1.6),
-                    _ => level(0.4),
+                    (0, 0) => level(light / 2.0),
+                    (1, 1) => level(light / 1.6),
+                    _ => level(light),
                 };
                 (value << 4).to_le_bytes()
             })
@@ -229,7 +271,7 @@ mod tests {
     fn develops_an_orf_and_its_dng_copy_alike() {
         let dir = tempfile::tempdir().unwrap();
         let orf = dir.path().join("P1010001.ORF");
-        write_orf(&orf, 6);
+        write_orf(&orf, 6, 0.4);
         let raw = RawConfig::default();
         let frame = read_frame(&orf, &raw).unwrap();
         assert_eq!(frame.orientation, 6);
@@ -270,10 +312,23 @@ mod tests {
     }
 
     #[test]
+    fn overexposed_areas_are_white() {
+        let dir = tempfile::tempdir().unwrap();
+        let orf = dir.path().join("a.orf");
+        write_orf(&orf, 1, 1.7);
+        let dng = dir.path().join("a.dng");
+        convert_to_dng(&orf, &dng, &RawConfig::default()).unwrap();
+        for path in [orf, dng] {
+            let color = centre(&read_frame(&path, &RawConfig::default()).unwrap());
+            assert!(color.iter().all(|v| *v > 0.999 * MAX_VALUE), "{color:?}");
+        }
+    }
+
+    #[test]
     fn damaged_files_are_errors() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.orf");
-        write_orf(&path, 1);
+        write_orf(&path, 1, 0.4);
         let bytes = std::fs::read(&path).unwrap();
         for length in [0, 10, 100, 250, 300, bytes.len() / 2] {
             std::fs::write(&path, &bytes[..length]).unwrap();
