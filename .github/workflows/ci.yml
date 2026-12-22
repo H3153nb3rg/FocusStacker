@@ -16,12 +16,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libopencv-dev clang libclang-dev
+      - run: sudo apt-get update && sudo apt-get install -y libopencv-dev clang libclang-dev mesa-vulkan-drivers
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: rustup default stable
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      # Mesa simulates a graphics card.
+      - run: cargo test --workspace --locked -- --nocapture
 
   windows:
     runs-on: windows-latest
@@ -56,7 +57,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
       # One profile only, because OpenCV was built without the debug libraries.
-      - run: cargo test --workspace --locked --release
+      - run: cargo test --workspace --locked --release -- --nocapture
       - run: cargo build --locked --release
       - uses: actions/upload-artifact@v4
         with:

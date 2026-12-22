@@ -18,15 +18,20 @@ pub struct PyramidFusion {
     base: Base,
 }
 
-enum Base {
+pub(crate) enum Base {
     /// Mean of the two frames with the highest entropy and the highest deviation.
-    Statistics { entropy: Winner, deviation: Winner },
+    Statistics {
+        entropy: Winner,
+        deviation: Winner,
+        size: (usize, usize),
+        window: usize,
+    },
     /// The frame that is in focus at the finest level.
     Support(Winner),
 }
 
 /// The best value of every pixel so far.
-struct Winner {
+pub(crate) struct Winner {
     score: Vec<f32>,
     /// Frame that supplied the value. It decides ties, which makes the result independent of
     /// the order in which frames arrive.
@@ -65,39 +70,99 @@ impl Winner {
     }
 }
 
+/// Width and height of every level, the last one is the base.
+pub(crate) fn level_sizes(
+    width: usize,
+    height: usize,
+    config: &PyramidConfig,
+) -> Vec<(usize, usize)> {
+    let wanted = (width.min(height) as f64 / f64::from(config.min_size))
+        .log2()
+        .max(0.0) as usize;
+    let mut sizes = vec![(width, height)];
+    for _ in 0..wanted {
+        let (w, h) = sizes[sizes.len() - 1];
+        let next = (w.div_ceil(2), h.div_ceil(2));
+        if next.0.min(next.1) < 4 {
+            break;
+        }
+        sizes.push(next);
+    }
+    sizes
+}
+
+pub(crate) fn kernel(config: &PyramidConfig) -> [f32; 5] {
+    let g = config.gen_kernel as f32;
+    let outer = 0.25 - g / 2.0;
+    [outer, 0.25, g, 0.25, outer]
+}
+
+impl Base {
+    pub(crate) fn new(size: (usize, usize), level: usize, config: &PyramidConfig) -> Self {
+        // Without a finer level there is nothing to derive the support from.
+        if level > 0 && guided(config, level) {
+            Base::Support(Winner::new(size))
+        } else {
+            Base::Statistics {
+                entropy: Winner::new(size),
+                deviation: Winner::new(size),
+                size,
+                window: config.kernel_size as usize,
+            }
+        }
+    }
+
+    pub(crate) fn needs_support(&self) -> bool {
+        matches!(self, Base::Support(_))
+    }
+
+    /// `support` is only used if the base needs it.
+    pub(crate) fn update(&mut self, frame: u32, value: &[f32], support: &[f32]) {
+        match self {
+            Base::Support(winner) => winner.update(frame, support, value),
+            Base::Statistics {
+                entropy,
+                deviation,
+                size,
+                window,
+            } => {
+                let gray: Vec<f64> = luminance(value)
+                    .iter()
+                    .map(|v| f64::from(v.clamp(0.0, MAX_VALUE)))
+                    .collect();
+                entropy.update(frame, &entropy_score(&gray, *size, *window), value);
+                deviation.update(frame, &deviation_score(&gray, *size, *window), value);
+            }
+        }
+    }
+
+    pub(crate) fn finish(self) -> Vec<f32> {
+        match self {
+            Base::Support(winner) => winner.value,
+            Base::Statistics {
+                entropy, deviation, ..
+            } => entropy
+                .value
+                .iter()
+                .zip(&deviation.value)
+                .map(|(a, b)| (a + b) / 2.0)
+                .collect(),
+        }
+    }
+}
+
 impl PyramidFusion {
     pub fn new(width: usize, height: usize, config: &PyramidConfig) -> Self {
-        let g = config.gen_kernel as f32;
-        let outer = 0.25 - g / 2.0;
-        let wanted = (width.min(height) as f64 / f64::from(config.min_size))
-            .log2()
-            .max(0.0) as usize;
-        let mut sizes = vec![(width, height)];
-        for _ in 0..wanted {
-            let (w, h) = sizes[sizes.len() - 1];
-            let next = (w.div_ceil(2), h.div_ceil(2));
-            if next.0.min(next.1) < 4 {
-                break;
-            }
-            sizes.push(next);
-        }
+        let sizes = level_sizes(width, height, config);
         let base_level = sizes.len() - 1;
         let base_size = sizes[base_level];
         Self {
-            kernel: [outer, 0.25, g, 0.25, outer],
+            kernel: kernel(config),
             details: sizes[..base_level]
                 .iter()
                 .map(|&size| Winner::new(size))
                 .collect(),
-            // Without a finer level there is nothing to derive the support from.
-            base: if base_level > 0 && guided(config, base_level) {
-                Base::Support(Winner::new(base_size))
-            } else {
-                Base::Statistics {
-                    entropy: Winner::new(base_size),
-                    deviation: Winner::new(base_size),
-                }
-            },
+            base: Base::new(base_size, base_level, config),
             sizes,
             config: config.clone(),
         }
@@ -144,40 +209,19 @@ impl PyramidFusion {
         }
 
         let level = self.details.len();
-        let size = self.sizes[level];
-        match &mut self.base {
-            Base::Support(winner) => {
+        let guide = match support {
+            Some(finer) if self.base.needs_support() => {
                 let (w, h) = self.sizes[level - 1];
-                let finer = support.expect("support exists whenever it guides the base");
                 let support = reduce::<1>(&finer, w, h, &self.kernel);
-                winner.update(
-                    frame,
-                    &smoothed(&support, size, level, &self.config),
-                    &current,
-                );
+                smoothed(&support, self.sizes[level], level, &self.config)
             }
-            Base::Statistics { entropy, deviation } => {
-                let gray: Vec<f64> = luminance(&current)
-                    .iter()
-                    .map(|v| f64::from(v.clamp(0.0, MAX_VALUE).trunc()))
-                    .collect();
-                let window = self.config.kernel_size as usize;
-                entropy.update(frame, &entropy_score(&gray, size, window), &current);
-                deviation.update(frame, &deviation_score(&gray, size, window), &current);
-            }
-        }
+            _ => Vec::new(),
+        };
+        self.base.update(frame, &current, &guide);
     }
 
     pub fn finish(mut self) -> Image {
-        let mut current = match self.base {
-            Base::Support(winner) => winner.value,
-            Base::Statistics { entropy, deviation } => entropy
-                .value
-                .iter()
-                .zip(&deviation.value)
-                .map(|(a, b)| (a + b) / 2.0)
-                .collect(),
-        };
+        let mut current = self.base.finish();
         while let Some(level) = self.details.pop() {
             let (w, h) = self.sizes[self.details.len()];
             let coarse = expand::<CHANNELS>(&current, w, h, &self.kernel);
@@ -198,7 +242,7 @@ impl PyramidFusion {
 
 /// Halo reduction selects the frame at coarse levels by the detail at the finest level, so that
 /// a defocused bright edge cannot win around the sharp one.
-fn guided(config: &PyramidConfig, level: usize) -> bool {
+pub(crate) fn guided(config: &PyramidConfig, level: usize) -> bool {
     config.halo_reduction && level >= config.halo_min_level as usize
 }
 
@@ -215,14 +259,19 @@ fn smoothed(
 }
 
 /// Entropy of the gray values in a window, with their probabilities taken from the whole image.
+///
+/// shinestacker counts each of the 65,536 values separately. The base has only a few thousand
+/// pixels, so almost every value occurs once and rounding would decide about the result. 256
+/// classes give probabilities that mean something.
 fn entropy_score(gray: &[f64], size: (usize, usize), window: usize) -> Vec<f32> {
-    let mut counts = vec![0u32; MAX_VALUE as usize + 1];
+    let class = |v: &f64| (*v / 256.0) as usize;
+    let mut counts = [0u32; 256];
     for v in gray {
-        counts[*v as usize] += 1;
+        counts[class(v)] += 1;
     }
     let weights: Vec<f64> = gray
         .iter()
-        .map(|v| v * (f64::from(counts[*v as usize]) / gray.len() as f64).ln())
+        .map(|v| v * (f64::from(counts[class(v)]) / gray.len() as f64).ln())
         .collect();
     window_sum(&weights, size, window)
         .iter()

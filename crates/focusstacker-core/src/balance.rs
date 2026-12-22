@@ -18,17 +18,18 @@ impl Balance {
     pub fn new(reference: &Image, config: &BalanceConfig) -> Self {
         Self {
             config: config.clone(),
-            reference: histograms(reference, config),
+            reference: histograms(&measured(reference, config), config),
         }
     }
 
-    pub fn apply(&self, image: &mut Image) {
+    /// The correction for a frame, from its shrunken version.
+    pub(crate) fn curves(&self, small: &Small) -> Vec<Curve> {
         let interval = self.config.intensity_interval;
         let range = interval.min as usize..=match interval.max {
             -1 => VALUES - 1,
             max => max as usize,
         };
-        let curves: Vec<Curve> = histograms(image, &self.config)
+        histograms(small, &self.config)
             .iter()
             .zip(&self.reference)
             .map(|(histogram, reference)| {
@@ -46,7 +47,11 @@ impl Balance {
                     CorrectionMap::MatchHist => Curve::Table(matching_table(histogram, reference)),
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    pub fn apply(&self, image: &mut Image) {
+        let curves = self.curves(&measured(image, &self.config));
         let space = Space::of(self.config.channel);
         image
             .data_mut()
@@ -69,7 +74,7 @@ impl Balance {
     }
 }
 
-enum Curve {
+pub(crate) enum Curve {
     Factor(f32),
     /// Exponent for values between 0 and 1.
     Power(f32),
@@ -77,7 +82,7 @@ enum Curve {
 }
 
 impl Curve {
-    fn apply(&self, value: f32) -> f32 {
+    pub(crate) fn apply(&self, value: f32) -> f32 {
         match self {
             Curve::Factor(factor) => value * factor,
             Curve::Power(exponent) => (value.max(0.0) / MAX_VALUE).powf(*exponent) * MAX_VALUE,
@@ -90,17 +95,38 @@ impl Curve {
     }
 }
 
-fn histograms(image: &Image, config: &BalanceConfig) -> Vec<Vec<u32>> {
+/// Shrunken image that the brightness is measured on.
+pub(crate) struct Small {
+    pub data: Vec<f32>,
+    pub width: usize,
+    pub height: usize,
+}
+
+pub(crate) fn shrink_factor(width: usize, height: usize, config: &BalanceConfig) -> usize {
+    match config.subsample {
+        0 => 1 + (width as f64 * height as f64 / 1e6 / config.resolution_target) as usize,
+        step => step as usize,
+    }
+}
+
+fn measured(image: &Image, config: &BalanceConfig) -> Small {
     let (w, h) = (image.width(), image.height());
-    let step = match (config.subsample, config.corr_map) {
-        (0, _) => 1 + (w as f64 * h as f64 / 1e6 / config.resolution_target) as usize,
-        (step, _) => step as usize,
-    };
-    let (small, w, h) = subsample::<CHANNELS>(image.data(), w, h, step, config.fast_subsampling);
+    let step = shrink_factor(w, h, config);
+    let (data, width, height) =
+        subsample::<CHANNELS>(image.data(), w, h, step, config.fast_subsampling);
+    Small {
+        data,
+        width,
+        height,
+    }
+}
+
+fn histograms(small: &Small, config: &BalanceConfig) -> Vec<Vec<u32>> {
+    let (w, h) = (small.width, small.height);
     let radius = w.min(h) as f64 * config.mask_size / 2.0;
     let space = Space::of(config.channel);
     let mut histograms = vec![vec![0u32; VALUES]; space.corrected().len()];
-    for (i, pixel) in small.as_chunks::<CHANNELS>().0.iter().enumerate() {
+    for (i, pixel) in small.data.as_chunks::<CHANNELS>().0.iter().enumerate() {
         if config.mask_size > 0.0 {
             let (x, y) = (
                 (i % w) as f64 - w as f64 / 2.0,

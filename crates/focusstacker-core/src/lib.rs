@@ -5,8 +5,10 @@
 pub mod align;
 pub mod balance;
 pub mod config;
+pub mod engine;
 pub mod error;
 pub mod filter;
+pub mod gpu;
 pub mod image;
 pub mod input;
 pub mod metrics;

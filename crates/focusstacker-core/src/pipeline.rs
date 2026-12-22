@@ -6,15 +6,14 @@ use std::sync::mpsc::sync_channel;
 use rayon::prelude::*;
 
 use crate::align::{Outline, align};
-use crate::balance::Balance;
-use crate::config::{Backend, Config, FloatType, Stacker};
+use crate::config::{Config, FloatType, Stacker};
+use crate::engine::{Engine, Fusion};
 use crate::filter::gaussian;
 use crate::image::{CHANNELS, Image, MAX_VALUE};
 use crate::input::{Frame, read_frame};
 use crate::output::write_tiff16;
 use crate::plan::StackJob;
-use crate::pyramid::PyramidFusion;
-use crate::transform::{Transform, warp};
+use crate::transform::Transform;
 use crate::{Error, Result};
 
 #[derive(Debug, Default)]
@@ -23,6 +22,8 @@ pub struct Report {
     pub used: usize,
     /// Frames that could not be read or aligned, with the reason.
     pub skipped: Vec<(PathBuf, String)>,
+    /// Why the CPU computed the stack although a graphics card was chosen.
+    pub gpu_refused: Option<String>,
 }
 
 /// Called after every frame.
@@ -43,10 +44,6 @@ pub fn check_supported(config: &Config) -> Result<()> {
         }
     };
     check(
-        !matches!(config.gpu.backend, Backend::Auto | Backend::Cpu),
-        "gpu.backend",
-    );
-    check(
         config.align.phase_corr_fallback,
         "align.phase_corr_fallback",
     );
@@ -66,7 +63,29 @@ pub fn check_supported(config: &Config) -> Result<()> {
     }
 }
 
-pub fn run(job: &StackJob, config: &Config, progress: &mut dyn FnMut(Progress)) -> Result<Report> {
+/// If the graphics card fails, the CPU computes the stack from the start.
+pub fn run(
+    job: &StackJob,
+    config: &Config,
+    engine: &Engine,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Report> {
+    match run_on(job, config, engine, progress) {
+        Err(Error::Gpu(reason)) => {
+            let mut report = run_on(job, config, &Engine::Cpu, progress)?;
+            report.gpu_refused = Some(reason);
+            Ok(report)
+        }
+        result => result,
+    }
+}
+
+fn run_on(
+    job: &StackJob,
+    config: &Config,
+    engine: &Engine,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Report> {
     check_supported(config)?;
     if let Some(directory) = job.output.parent() {
         std::fs::create_dir_all(directory).map_err(|e| Error::io(directory, e))?;
@@ -97,7 +116,9 @@ pub fn run(job: &StackJob, config: &Config, progress: &mut dyn FnMut(Progress)) 
             let file = &job.frames[index];
             let mut notes = Vec::new();
             match (&mut stack, frame) {
-                (None, frame) => stack = Some(Stack::new(index, frame?, config)),
+                (None, frame) => {
+                    stack = Some(Stack::new(engine, index, frame?, order.len(), config)?);
+                }
                 (Some(stack), Ok(frame)) => {
                     let size = (stack.width, stack.height);
                     if (frame.image.width(), frame.image.height()) != size {
@@ -110,8 +131,13 @@ pub fn run(job: &StackJob, config: &Config, progress: &mut dyn FnMut(Progress)) 
                             size.1
                         )));
                     }
-                    match stack.add(index, frame.image, config) {
-                        Ok(warnings) => notes = warnings,
+                    match stack.locate(index, &frame.image, config) {
+                        Ok((transform, warnings)) => {
+                            notes = warnings;
+                            stack
+                                .fusion
+                                .add(index as u32, frame.image, transform.as_ref())?;
+                        }
                         Err(reason) if config.align.abort_abnormal => {
                             return Err(Error::Stack(format!("{}: {reason}", file.display())));
                         }
@@ -129,7 +155,7 @@ pub fn run(job: &StackJob, config: &Config, progress: &mut dyn FnMut(Progress)) 
         }
         let stack = stack.expect("a stack has at least one frame");
         report.used = order.len() - report.skipped.len();
-        let mut image = stack.fusion.finish();
+        let mut image = stack.fusion.finish()?;
         sharpen(&mut image, config);
         write_tiff16(
             &job.output,
@@ -141,7 +167,7 @@ pub fn run(job: &StackJob, config: &Config, progress: &mut dyn FnMut(Progress)) 
     })
 }
 
-struct Stack {
+struct Stack<'a> {
     width: usize,
     height: usize,
     reference_index: usize,
@@ -149,65 +175,66 @@ struct Stack {
     /// The last aligned frame of the current direction: its position, its outline and how it
     /// maps to the reference.
     neighbour: Option<(usize, Outline, Transform)>,
-    balance: Option<Balance>,
-    fusion: PyramidFusion,
+    fusion: Fusion<'a>,
     icc_profile: Option<Vec<u8>>,
     orientation: u16,
 }
 
-impl Stack {
-    fn new(index: usize, frame: Frame, config: &Config) -> Self {
+impl<'a> Stack<'a> {
+    fn new(
+        engine: &'a Engine,
+        index: usize,
+        frame: Frame,
+        frames: usize,
+        config: &Config,
+    ) -> Result<Self> {
         let image = frame.image;
         let (width, height) = (image.width(), image.height());
+        if let Engine::Gpu(gpu) = engine
+            && let Some(reason) = gpu.refuses(width, height, frames, config)
+        {
+            return Err(Error::Gpu(format!("{}: {reason}", gpu.name())));
+        }
         let mut stack = Self {
             width,
             height,
             reference_index: index,
             reference: Outline::new(&image),
             neighbour: None,
-            balance: config
-                .balance
-                .enabled
-                .then(|| Balance::new(&image, &config.balance)),
-            fusion: PyramidFusion::new(width, height, &config.stack.pyramid),
+            fusion: Fusion::new(engine, &image, frames, config)?,
             icc_profile: frame.icc_profile,
             orientation: frame.orientation,
         };
-        stack.fusion.add(index as u32, image);
-        stack
+        stack.fusion.add_reference(index as u32, image)?;
+        Ok(stack)
     }
 
-    fn add(
+    /// How the frame maps to the reference, with warnings. None if alignment is off.
+    fn locate(
         &mut self,
         index: usize,
-        mut image: Image,
+        image: &Image,
         config: &Config,
-    ) -> std::result::Result<Vec<String>, String> {
-        let mut warnings = Vec::new();
-        if config.align.enabled {
-            let mut outline = Outline::new(&image);
-            // A neighbour on the other side of the reference belongs to the first direction.
-            let same_side =
-                |other: &usize| (*other > self.reference_index) == (index > self.reference_index);
-            let previous = self
-                .neighbour
-                .as_mut()
-                .filter(|(other, ..)| config.input.step_process && same_side(other));
-            let (target, onwards) = match previous {
-                Some((_, outline, transform)) => (outline, *transform),
-                None => (&mut self.reference, Transform::IDENTITY),
-            };
-            let found = align(&mut outline, target, &config.align)?;
-            warnings = found.warnings;
-            let transform = found.transform.then(&onwards);
-            image = warp(&image, &transform, &config.align);
-            self.neighbour = Some((index, outline, transform));
+    ) -> std::result::Result<(Option<Transform>, Vec<String>), String> {
+        if !config.align.enabled {
+            return Ok((None, Vec::new()));
         }
-        if let Some(balance) = &self.balance {
-            balance.apply(&mut image);
-        }
-        self.fusion.add(index as u32, image);
-        Ok(warnings)
+        let mut outline = Outline::new(image);
+        // A neighbour on the other side of the reference belongs to the first direction.
+        let same_side =
+            |other: &usize| (*other > self.reference_index) == (index > self.reference_index);
+        let previous = self
+            .neighbour
+            .as_mut()
+            .filter(|(other, ..)| config.input.step_process && same_side(other));
+        let (target, onwards) = match previous {
+            Some((_, outline, transform)) => (outline, *transform),
+            None => (&mut self.reference, Transform::IDENTITY),
+        };
+        let found = align(&mut outline, target, &config.align)?;
+        let transform = found.transform.then(&onwards);
+        self.neighbour = Some((index, outline, transform));
+        Ok((Some(transform), found.warnings))
     }
 }
 
@@ -281,7 +308,7 @@ mod tests {
             .fold(0.0, f64::max);
 
         let mut steps = 0;
-        let report = run(&job, &Config::default(), &mut |_| steps += 1).unwrap();
+        let report = run(&job, &Config::default(), &Engine::Cpu, &mut |_| steps += 1).unwrap();
         assert_eq!((report.used, steps), (9, 9));
         let result = read_tiff(&job.output);
         let quality = psnr(&result, &stack.sharp, 16);
@@ -293,7 +320,7 @@ mod tests {
         let mut config = Config::default();
         config.align.enabled = false;
         job.output = directory.path().join("ohne.tif");
-        run(&job, &config, &mut |_| ()).unwrap();
+        run(&job, &config, &Engine::Cpu, &mut |_| ()).unwrap();
         let without = psnr(&read_tiff(&job.output), &stack.sharp, 16);
         println!("ohne Ausrichtung {without:.2} dB");
         assert!(quality > without + 6.0);
@@ -310,7 +337,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let job = write_stack(directory.path(), &stack);
         std::fs::write(&job.frames[1], b"kein Bild").unwrap();
-        let report = run(&job, &Config::default(), &mut |_| ()).unwrap();
+        let report = run(&job, &Config::default(), &Engine::Cpu, &mut |_| ()).unwrap();
         assert_eq!(report.used, 7);
         let mut skipped: Vec<_> = report.skipped.iter().map(|(path, _)| path).collect();
         skipped.sort();
@@ -321,7 +348,31 @@ mod tests {
 
         let mut strict = Config::default();
         strict.align.abort_abnormal = true;
-        assert!(run(&job, &strict, &mut |_| ()).is_err());
+        assert!(run(&job, &strict, &Engine::Cpu, &mut |_| ()).is_err());
+    }
+
+    #[test]
+    fn the_cpu_takes_over_if_the_card_cannot() {
+        let adapters = crate::gpu::select::adapters(&Default::default(), true);
+        let Some(adapter) = adapters.first() else {
+            return;
+        };
+        let engine = Engine::Gpu(Box::new(crate::gpu::Gpu::open(adapter).unwrap()));
+        let stack = generate(&SynthConfig {
+            width: 320,
+            height: 240,
+            frames: 3,
+            ..Default::default()
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let job = write_stack(directory.path(), &stack);
+        let mut config = Config::default();
+        let report = run(&job, &config, &engine, &mut |_| ()).unwrap();
+        assert_eq!((report.used, report.gpu_refused), (3, None));
+        config.gpu.memory_limit = Some(0.001);
+        let report = run(&job, &config, &engine, &mut |_| ()).unwrap();
+        assert_eq!(report.used, 3);
+        assert!(report.gpu_refused.unwrap().contains("memory_limit"));
     }
 
     #[test]
@@ -337,7 +388,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut config = Config::default();
         config.align.enabled = false;
-        let error = run(&write_stack(directory.path(), &stack), &config, &mut |_| ()).unwrap_err();
+        let error = run(
+            &write_stack(directory.path(), &stack),
+            &config,
+            &Engine::Cpu,
+            &mut |_| (),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("48 x 64"), "{error}");
         assert!(!directory.path().join("stapel.tif").exists());
     }

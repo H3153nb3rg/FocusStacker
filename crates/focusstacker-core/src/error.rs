@@ -23,6 +23,8 @@ pub enum Error {
     Plan(String),
     #[error("{0}")]
     Stack(String),
+    #[error("GPU: {0}")]
+    Gpu(String),
 }
 
 impl Error {

@@ -6,9 +6,9 @@ Die funktionale Vorlage ist [shinestacker](https://github.com/lucalista/shinesta
 
 ## Stand
 
-Etappe 2 von 5: Das Programm richtet Stapel aus, gleicht die Helligkeit ab und verschmilzt sie mit der Pyramidenmethode. Es rechnet bisher **nur auf der CPU**, die GPU folgt in Etappe 3.
+Etappe 3 von 5: Das Programm richtet Stapel aus, gleicht die Helligkeit ab und verschmilzt sie mit der Pyramidenmethode, wahlweise auf der Grafikkarte oder der CPU. Die GPU-Berechnung ist bisher nur mit simulierten Grafikkarten geprüft, **nicht auf echten Karten von AMD oder NVIDIA**.
 
-Diese Optionen kennt die JSON-Datei schon, sie sind aber noch nicht eingebaut. Das Programm bricht dann vor dem Start mit einer Meldung ab: `depth_map`, `float-64`, `denoise_amount`, `phase_corr_fallback` und eine fest gewählte GPU.
+Diese Optionen kennt die JSON-Datei schon, sie sind aber noch nicht eingebaut. Das Programm bricht dann vor dem Start mit einer Meldung ab: `depth_map`, `float-64`, `denoise_amount` und `phase_corr_fallback`.
 
 ORF und DNG sind bisher nur mit einer künstlich erzeugten Datei der E-M1 Mark III getestet, nicht mit echten Aufnahmen.
 
@@ -27,6 +27,20 @@ focusstacker -c makro.json -o ergebnisse --dry-run --recursive aufnahmen
 - Zahlen in Dateinamen werden nach ihrem Wert sortiert: `bild9` kommt vor `bild10`.
 - Lässt sich ein Bild nicht lesen oder nicht ausrichten, entsteht das Ergebnis ohne dieses Bild und mit einer Warnung.
 - Rückgabewert: 0 bei Erfolg, 1 bei einem Fehler, 2 wenn in einem Ergebnis Bilder fehlen.
+
+## Grafikkarte
+
+Beim ersten Start rechnen die CPU und jede Grafikkarte über DirectX 12 und Vulkan denselben kleinen Stapel. Varianten mit falschem Ergebnis scheiden aus, die schnellste wird gemerkt. Neu gemessen wird, wenn sich Karte, Treiber oder Programmversion ändern, oder auf Wunsch:
+
+```
+focusstacker --benchmark
+```
+
+- `gpu.backend` (`auto`, `dx12`, `vulkan`, `metal`, `cpu`) und `gpu.adapter` (Teil des Kartennamens) legen die Variante fest.
+- Verzerrung, Helligkeitsabgleich und Verschmelzung laufen auf der Karte. Einlesen, Merkmalssuche, Feinausrichtung und Schärfen laufen immer auf der CPU.
+- Ist die Karte zu klein oder fällt sie aus, rechnet die CPU den Stapel neu und das Programm meldet den Grund.
+- `balance.channel` mit `HSV`, `HLS` oder `LAB` rechnet nur auf der CPU.
+- Ein Stapel mit 20 Megapixeln braucht etwa 1,6 GiB Grafikspeicher (berechnet, nicht gemessen), nahezu unabhängig von der Zahl der Bilder.
 
 ## Eingabeformate
 
@@ -54,6 +68,8 @@ Die Parameternamen und Standardwerte stammen aus dem Code von shinestacker. Fehl
 ```
 
 Eine Option gibt es zusätzlich zu shinestacker: `align.direct_refine` verfeinert die Ausrichtung nach der Merkmalssuche auf den Helligkeitswerten. Sie ist eingeschaltet.
+
+Eine Abweichung gibt es bei der kleinsten Pyramidenstufe: Die Entropie zählt die Grauwerte in 256 Klassen statt einzeln. Dort kommt fast jeder der 65.536 Werte nur einmal vor, sodass sonst Rundungsfehler über das Ergebnis entscheiden.
 
 ## Entwicklung
 

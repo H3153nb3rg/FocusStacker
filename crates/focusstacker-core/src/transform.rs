@@ -88,8 +88,11 @@ pub fn warp(image: &Image, transform: &Transform, config: &AlignConfig) -> Image
             let table: Vec<[f32; 8]> = (0..=LANCZOS_STEPS)
                 .map(|i| lanczos4(i as f64 / LANCZOS_STEPS as f64))
                 .collect();
-            resample(image, &inverse, border, |t| {
-                table[(t * LANCZOS_STEPS as f32).round() as usize]
+            resample(image, &inverse, border, |t| -> [f32; 8] {
+                let position = t * LANCZOS_STEPS as f32;
+                let i = (position as usize).min(LANCZOS_STEPS - 1);
+                let part = position - i as f32;
+                std::array::from_fn(|k| table[i][k] + part * (table[i + 1][k] - table[i][k]))
             })
         }
     };

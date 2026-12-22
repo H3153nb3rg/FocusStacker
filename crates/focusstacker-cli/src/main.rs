@@ -4,6 +4,8 @@ use std::time::Instant;
 
 use clap::Parser;
 use focusstacker_core::config::{Config, RawConfig};
+use focusstacker_core::engine::Engine;
+use focusstacker_core::gpu::select;
 use focusstacker_core::pipeline;
 use focusstacker_core::plan::{Plan, PlanOptions, StackJob, plan};
 use focusstacker_core::raw::convert_to_dng;
@@ -17,7 +19,7 @@ use focusstacker_core::raw::convert_to_dng;
 )]
 struct Args {
     /// Verzeichnisse mit den Bildern je eines Stapels
-    #[arg(required_unless_present_any = ["init_config", "schema"])]
+    #[arg(required_unless_present_any = ["init_config", "schema", "benchmark"])]
     directories: Vec<PathBuf>,
 
     /// JSON-Datei mit den Einstellungen
@@ -47,6 +49,10 @@ struct Args {
     /// Nur ORF in DNG umwandeln, nicht stacken
     #[arg(long)]
     dng_only: bool,
+
+    /// CPU und Grafikkarten neu messen, die schnellste Variante merken und beenden
+    #[arg(long, conflicts_with = "directories")]
+    benchmark: bool,
 
     /// Konfiguration mit allen Standardwerten schreiben und beenden
     #[arg(long, value_name = "DATEI", conflicts_with = "directories")]
@@ -85,6 +91,12 @@ fn run(args: &Args) -> Result<ExitCode, String> {
         Some(path) => Config::load(path).map_err(|e| e.to_string())?,
         None => Config::default(),
     };
+    if args.benchmark {
+        println!("Messung mit einem künstlichen Stapel:");
+        let engine = select::benchmark(&config, &mut |line| println!("{line}"));
+        println!("Gewählt: {}", engine.name());
+        return Ok(ExitCode::SUCCESS);
+    }
     if !args.dng_only {
         pipeline::check_supported(&config).map_err(|e| e.to_string())?;
     }
@@ -108,15 +120,18 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     if args.dng_only {
         return Ok(ExitCode::SUCCESS);
     }
-    Ok(stack_all(&plan.jobs, &config))
+    let engine =
+        select::select(&config, &mut |line| println!("{line}")).map_err(|e| e.to_string())?;
+    println!("Rechnet auf: {}", engine.name());
+    Ok(stack_all(&plan.jobs, &config, &engine))
 }
 
 /// A failed stack does not stop the others.
-fn stack_all(jobs: &[StackJob], config: &Config) -> ExitCode {
+fn stack_all(jobs: &[StackJob], config: &Config, engine: &Engine) -> ExitCode {
     let (mut failed, mut incomplete) = (0, 0);
     for job in jobs {
         let start = Instant::now();
-        let result = pipeline::run(job, config, &mut |progress| {
+        let result = pipeline::run(job, config, engine, &mut |progress| {
             println!(
                 "{}: {}/{} {}",
                 job.name,
@@ -137,6 +152,9 @@ fn stack_all(jobs: &[StackJob], config: &Config) -> ExitCode {
                     report.used,
                     start.elapsed().as_secs_f64()
                 );
+                if let Some(reason) = report.gpu_refused {
+                    println!("  Hinweis: auf der CPU gerechnet, {reason}");
+                }
                 if !report.skipped.is_empty() {
                     incomplete += 1;
                 }
