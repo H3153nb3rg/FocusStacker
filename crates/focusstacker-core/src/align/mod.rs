@@ -13,6 +13,7 @@ use rayon::prelude::*;
 use crate::config::{AlignConfig, Descriptor, Detector, MatchMethod, Transform as Model};
 use crate::filter::{subsample, subsample_offset};
 use crate::image::Image;
+use crate::timing::Times;
 use crate::transform::Transform;
 use features::Features;
 use refine::Level;
@@ -78,9 +79,12 @@ pub fn align(
     frame: &mut Outline,
     target: &mut Outline,
     config: &AlignConfig,
+    times: &Times,
 ) -> Result<Alignment, String> {
     let mut warnings = Vec::new();
-    let mut from_features = by_features(frame, target, config, &mut warnings);
+    let mut from_features = times.measure("Merkmale suchen", || {
+        by_features(frame, target, config, &mut warnings)
+    });
     if from_features.is_none() && config.phase_corr_fallback {
         match by_phase(frame, target, config) {
             Ok(transform) => {
@@ -107,18 +111,19 @@ pub fn align(
     let step = automatic_subsample(frame.width, frame.height, config);
     let (scale, offset) = (f64::from(step), subsample_offset(step as usize, false));
     let small = start.enlarged(1.0 / scale, -offset / scale);
-    let (a, b) = (frame.levels(step), target.levels(step));
-    let before = refine::correlation(a, b, &small);
-    let refined = refine::refine(a, b, &small, config.transform)
-        .map(|small| {
+    let (before, refined) = times.measure("Ausrichtung verfeinern", || {
+        let (a, b) = (frame.levels(step), target.levels(step));
+        let refined = refine::refine(a, b, &small, config.transform).map(|small| {
             (
                 small.enlarged(scale, offset),
                 refine::correlation(a, b, &small),
             )
-        })
-        .filter(|(transform, _)| {
-            fit::check(transform, frame.width, frame.height, config.transform).is_ok()
         });
+        (refine::correlation(a, b, &small), refined)
+    });
+    let refined = refined.filter(|(transform, _)| {
+        fit::check(transform, frame.width, frame.height, config.transform).is_ok()
+    });
     match (refined, from_features) {
         (Some((transform, after)), Some(_)) if after >= before => Ok(Alignment {
             transform,
@@ -244,7 +249,8 @@ mod tests {
         let mut worst = 0.0f64;
         for i in 1..outlines.len() {
             let (before, after) = outlines.split_at_mut(i);
-            let found = align(&mut after[0], &mut before[i - 1], config).unwrap();
+            let found =
+                align(&mut after[0], &mut before[i - 1], config, &Times::default()).unwrap();
             let expected = Transform::from(stack.transforms[i])
                 .inverse()
                 .then(&stack.transforms[i - 1].into());
@@ -321,7 +327,13 @@ mod tests {
                 ..config.clone()
             };
             let mut frame = Outline::new(&cut(100, 80));
-            let found = align(&mut frame, &mut Outline::new(&cut(125, 65)), &config).unwrap();
+            let found = align(
+                &mut frame,
+                &mut Outline::new(&cut(125, 65)),
+                &config,
+                &Times::default(),
+            )
+            .unwrap();
             let (x, y) = found.transform.apply(200.0, 150.0);
             assert!(
                 (x - 175.0).abs() < 0.5 && (y - 165.0).abs() < 0.5,
@@ -330,14 +342,28 @@ mod tests {
         }
         let flat = Image::from_data(400, 300, vec![9000.0; 400 * 300 * 3]);
         let mut target = Outline::new(&flat);
-        assert!(align(&mut Outline::new(&cut(100, 80)), &mut target, &config).is_err());
+        assert!(
+            align(
+                &mut Outline::new(&cut(100, 80)),
+                &mut target,
+                &config,
+                &Times::default()
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn images_without_structure_are_an_error() {
         let flat = Image::from_data(200, 100, vec![9000.0; 200 * 100 * 3]);
         let config = AlignConfig::default();
-        let error = align(&mut Outline::new(&flat), &mut Outline::new(&flat), &config).unwrap_err();
+        let error = align(
+            &mut Outline::new(&flat),
+            &mut Outline::new(&flat),
+            &config,
+            &Times::default(),
+        )
+        .unwrap_err();
         assert!(error.contains("Treffern"), "{error}");
     }
 }

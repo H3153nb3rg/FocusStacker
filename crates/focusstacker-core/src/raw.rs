@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rawler::RawImage;
 use rawler::decoders::{RawDecodeParams, RawMetadata};
@@ -16,6 +17,7 @@ use crate::config::{OutputGamma, RawConfig};
 use crate::image::{Image, MAX_VALUE};
 use crate::input::{Frame, ImageReader};
 use crate::metadata::{Metadata, color_profile};
+use crate::timing::Times;
 use crate::{Error, Result};
 
 pub(crate) struct RawReader;
@@ -25,23 +27,36 @@ impl ImageReader for RawReader {
         &["orf", "dng"]
     }
 
-    fn read(&self, path: &Path, raw: &RawConfig) -> Result<Frame> {
-        let decode = || -> rawler::Result<(Intermediate, RawMetadata)> {
-            let source = RawSource::new(path)?;
+    fn read(&self, path: &Path, raw: &RawConfig, times: &Times) -> Result<Frame> {
+        // In one go, so that a slow drive shows up in the measured times.
+        let bytes = times
+            .measure("Dateien lesen", || std::fs::read(path))
+            .map_err(|e| Error::io(path, e))?;
+        let unpack = || -> rawler::Result<(RawImage, RawMetadata)> {
+            let source = RawSource::new_from_shared_vec(Arc::new(bytes)).with_path(path);
             let decoder = rawler::get_decoder(&source)?;
-            let mut image = decoder.raw_image(&source, &RawDecodeParams::default(), false)?;
+            let image = decoder.raw_image(&source, &RawDecodeParams::default(), false)?;
+            let metadata = decoder.raw_metadata(&source, &RawDecodeParams::default())?;
+            Ok((image, metadata))
+        };
+        let develop = |mut image: RawImage| -> rawler::Result<Intermediate> {
             limit_highlights(&mut image)?;
             let mut develop = RawDevelop::default();
             if raw.output_gamma == OutputGamma::Linear {
                 develop.steps.retain(|step| *step != ProcessingStep::SRgb);
             }
-            let metadata = decoder.raw_metadata(&source, &RawDecodeParams::default())?;
-            Ok((develop.develop_intermediate(&image)?, metadata))
+            develop.develop_intermediate(&image)
         };
-        let (developed, metadata) = guarded(path, decode).map_err(|message| Error::Decode {
+        let fail = |message| Error::Decode {
             path: path.into(),
             message,
-        })?;
+        };
+        let (image, metadata) = times
+            .measure("RAW entpacken", || guarded(path, unpack))
+            .map_err(fail)?;
+        let developed = times
+            .measure("RAW entwickeln", || guarded(path, || develop(image)))
+            .map_err(fail)?;
         let size = developed.dim();
         let data: Vec<f32> = match developed {
             Intermediate::ThreeColor(pixels) => pixels.data.iter().flatten().copied().collect(),
@@ -276,7 +291,7 @@ mod tests {
         let orf = dir.path().join("P1010001.ORF");
         write_orf(&orf, 6, 0.4);
         let raw = RawConfig::default();
-        let frame = read_frame(&orf, &raw).unwrap();
+        let frame = read_frame(&orf, &raw, &Times::default()).unwrap();
         assert_eq!(frame.metadata.orientation, 6);
         // sRGB value of 40 % linear light
         let expected = (1.055 * 0.4f32.powf(1.0 / 2.4) - 0.055) * MAX_VALUE;
@@ -292,12 +307,12 @@ mod tests {
             output_gamma: OutputGamma::Linear,
             ..raw.clone()
         };
-        let value = centre(&read_frame(&orf, &linear).unwrap())[1];
+        let value = centre(&read_frame(&orf, &linear, &Times::default()).unwrap())[1];
         assert!((value - 0.4 * MAX_VALUE).abs() < 300.0, "{value}");
 
         let dng = dir.path().join("P1010001.dng");
         convert_to_dng(&orf, &dng, &raw).unwrap();
-        let copy = read_frame(&dng, &raw).unwrap();
+        let copy = read_frame(&dng, &raw, &Times::default()).unwrap();
         assert_eq!(copy.metadata.orientation, 6);
         assert_eq!(
             (copy.image.width(), copy.image.height()),
@@ -322,7 +337,8 @@ mod tests {
         let dng = dir.path().join("a.dng");
         convert_to_dng(&orf, &dng, &RawConfig::default()).unwrap();
         for path in [orf, dng] {
-            let color = centre(&read_frame(&path, &RawConfig::default()).unwrap());
+            let color =
+                centre(&read_frame(&path, &RawConfig::default(), &Times::default()).unwrap());
             assert!(color.iter().all(|v| *v > 0.999 * MAX_VALUE), "{color:?}");
         }
     }
@@ -336,7 +352,7 @@ mod tests {
         for length in [0, 10, 100, 250, 300, bytes.len() / 2] {
             std::fs::write(&path, &bytes[..length]).unwrap();
             assert!(
-                read_frame(&path, &RawConfig::default()).is_err(),
+                read_frame(&path, &RawConfig::default(), &Times::default()).is_err(),
                 "{length} bytes"
             );
             let target = dir.path().join("a.dng");

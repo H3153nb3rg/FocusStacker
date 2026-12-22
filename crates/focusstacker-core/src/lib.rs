@@ -21,6 +21,7 @@ pub mod plan;
 pub mod pyramid;
 pub mod raw;
 pub mod synth;
+pub mod timing;
 pub mod transform;
 
 pub use error::{Error, Result};

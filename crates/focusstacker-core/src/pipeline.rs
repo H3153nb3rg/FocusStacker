@@ -15,6 +15,7 @@ use crate::input::{Frame, read_frame};
 use crate::metadata::Metadata;
 use crate::output::write_tiff16;
 use crate::plan::StackJob;
+use crate::timing::Times;
 use crate::transform::Transform;
 use crate::{Error, Result};
 
@@ -26,7 +27,12 @@ pub struct Report {
     pub skipped: Vec<(PathBuf, String)>,
     /// Why the CPU computed the stack although a graphics card was chosen.
     pub gpu_refused: Option<String>,
+    /// Seconds for every step. Reading runs beside the other steps, so the sum exceeds the
+    /// total time.
+    pub times: Vec<(&'static str, f64)>,
 }
+
+const FUSE: &str = "Verschmelzen";
 
 /// Called after every frame.
 #[derive(Debug)]
@@ -72,6 +78,7 @@ fn run_on(
     let total = order.len() * if two_passes { 2 } else { 1 };
     let mut stack: Option<Stack> = None;
     let mut report = Report::default();
+    let times = Times::default();
     let mut done = 0;
     let mut advance = |file, notes| {
         done += 1;
@@ -85,27 +92,31 @@ fn run_on(
     // Frames in the result and how they map to the reference.
     let mut placed: Vec<(usize, Option<Transform>)> = Vec::new();
 
-    read_ahead(job, &order, config, |index, frame| {
+    read_ahead(job, &order, config, &times, |index, frame| {
         let file = &job.frames[index];
         let mut notes = Vec::new();
         match (&mut stack, frame) {
             (None, frame) => {
-                stack = Some(Stack::new(engine, index, frame?, order.len(), config)?);
+                let frame = frame?;
+                stack = Some(times.measure(FUSE, || {
+                    Stack::new(engine, index, frame, order.len(), config)
+                })?);
                 placed.push((index, None));
             }
             (Some(stack), Ok(frame)) => {
                 stack.check_size(file, &frame.image)?;
-                match stack.locate(index, &frame.image, config) {
+                match stack.locate(index, &frame.image, config, &times) {
                     Ok((transform, warnings)) => {
                         notes = warnings;
                         placed.push((index, transform));
-                        if two_passes {
-                            stack.fusion.measure(frame.image, transform.as_ref(), false);
-                        } else {
-                            stack
-                                .fusion
-                                .add(index as u32, frame.image, transform.as_ref())?;
-                        }
+                        let (fusion, transform) = (&mut stack.fusion, transform.as_ref());
+                        times.measure(FUSE, || {
+                            if two_passes {
+                                fusion.measure(frame.image, transform, false);
+                                return Ok(());
+                            }
+                            fusion.add(index as u32, frame.image, transform)
+                        })?;
                     }
                     Err(reason) if config.align.abort_abnormal => {
                         return Err(Error::Stack(format!("{}: {reason}", file.display())));
@@ -123,28 +134,35 @@ fn run_on(
     if two_passes {
         let mut transforms = placed.iter();
         let order: Vec<usize> = placed.iter().map(|(index, _)| *index).collect();
-        read_ahead(job, &order, config, |index, frame| {
+        read_ahead(job, &order, config, &times, |index, frame| {
             let (_, transform) = transforms.next().expect("one entry for every frame");
             // The weights already contain this frame, so it cannot be left out any more.
             let image = frame?.image;
             stack.check_size(&job.frames[index], &image)?;
-            if index == job.reference {
-                stack.fusion.add_reference(index as u32, image)?;
-            } else {
-                stack.fusion.add(index as u32, image, transform.as_ref())?;
-            }
+            times.measure(FUSE, || {
+                if index == job.reference {
+                    stack.fusion.add_reference(index as u32, image)
+                } else {
+                    stack.fusion.add(index as u32, image, transform.as_ref())
+                }
+            })?;
             advance(&job.frames[index], Vec::new());
             Ok(())
         })?;
     }
 
     report.used = placed.len();
-    let mut image = stack.fusion.finish()?;
+    let mut image = times.measure(FUSE, || stack.fusion.finish())?;
     if config.stack.denoise_amount > 0.0 {
-        image = denoise(&image, config.stack.denoise_amount);
+        image = times.measure("Entrauschen", || {
+            denoise(&image, config.stack.denoise_amount)
+        });
     }
-    sharpen(&mut image, config);
-    write_tiff16(&job.output, &image, &stack.metadata)?;
+    times.measure("Schärfen und TIFF schreiben", || {
+        sharpen(&mut image, config);
+        write_tiff16(&job.output, &image, &stack.metadata)
+    })?;
+    report.times = times.steps();
     Ok(report)
 }
 
@@ -154,6 +172,7 @@ fn read_ahead(
     job: &StackJob,
     order: &[usize],
     config: &Config,
+    times: &Times,
     mut work: impl FnMut(usize, Result<Frame>) -> Result<()>,
 ) -> Result<()> {
     let (sender, receiver) = sync_channel(1);
@@ -162,7 +181,7 @@ fn read_ahead(
             // Moved in, so that the receiver notices the end.
             let sender = sender;
             for &index in order {
-                let frame = read_frame(&job.frames[index], &config.raw);
+                let frame = read_frame(&job.frames[index], &config.raw, times);
                 if sender.send((index, frame)).is_err() {
                     return;
                 }
@@ -170,7 +189,7 @@ fn read_ahead(
         });
         // Dropped before the scope waits for the reader, also in case of an error.
         let frames = receiver;
-        for (index, frame) in frames.iter() {
+        while let Ok((index, frame)) = times.measure("Auf Bilder warten", || frames.recv()) {
             work(index, frame)?;
         }
         Ok(())
@@ -240,6 +259,7 @@ impl<'a> Stack<'a> {
         index: usize,
         image: &Image,
         config: &Config,
+        times: &Times,
     ) -> std::result::Result<(Option<Transform>, Vec<String>), String> {
         if !config.align.enabled {
             return Ok((None, Vec::new()));
@@ -256,7 +276,7 @@ impl<'a> Stack<'a> {
             Some((_, outline, transform)) => (outline, *transform),
             None => (&mut self.reference, Transform::IDENTITY),
         };
-        let found = align(&mut outline, target, &config.align)?;
+        let found = align(&mut outline, target, &config.align, times)?;
         let transform = found.transform.then(&onwards);
         self.neighbour = Some((index, outline, transform));
         Ok((Some(transform), found.warnings))

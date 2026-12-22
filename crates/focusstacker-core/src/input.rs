@@ -8,6 +8,7 @@ use crate::config::RawConfig;
 use crate::image::Image;
 use crate::metadata::Metadata;
 use crate::raw::RawReader;
+use crate::timing::Times;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone)]
@@ -19,7 +20,7 @@ pub struct Frame {
 pub trait ImageReader: Sync {
     /// Lower-case extensions without the dot.
     fn extensions(&self) -> &'static [&'static str];
-    fn read(&self, path: &Path, raw: &RawConfig) -> Result<Frame>;
+    fn read(&self, path: &Path, raw: &RawConfig, times: &Times) -> Result<Frame>;
 }
 
 static READERS: &[&dyn ImageReader] = &[&PngReader, &RawReader];
@@ -44,10 +45,10 @@ pub fn supported_extensions() -> Vec<&'static str> {
         .collect()
 }
 
-pub fn read_frame(path: &Path, raw: &RawConfig) -> Result<Frame> {
+pub fn read_frame(path: &Path, raw: &RawConfig, times: &Times) -> Result<Frame> {
     reader_for(path)
         .ok_or_else(|| Error::UnsupportedFormat(path.into()))?
-        .read(path, raw)
+        .read(path, raw, times)
 }
 
 struct PngReader;
@@ -57,7 +58,7 @@ impl ImageReader for PngReader {
         &["png"]
     }
 
-    fn read(&self, path: &Path, _raw: &RawConfig) -> Result<Frame> {
+    fn read(&self, path: &Path, _raw: &RawConfig, _times: &Times) -> Result<Frame> {
         let fail = |message: String| Error::Decode {
             path: path.into(),
             message,
@@ -169,7 +170,7 @@ mod tests {
         for (color, depth, bytes, expected) in cases {
             write(&path, color, depth, bytes);
             assert_eq!(
-                read_frame(&path, &RawConfig::default())
+                read_frame(&path, &RawConfig::default(), &Times::default())
                     .unwrap()
                     .image
                     .data(),
@@ -185,11 +186,11 @@ mod tests {
         let path = dir.path().join("kaputt.png");
         std::fs::write(&path, b"kein Bild").unwrap();
         assert!(matches!(
-            read_frame(&path, &RawConfig::default()),
+            read_frame(&path, &RawConfig::default(), &Times::default()),
             Err(Error::Decode { .. })
         ));
         assert!(matches!(
-            read_frame(Path::new("a.jpg"), &RawConfig::default()),
+            read_frame(Path::new("a.jpg"), &RawConfig::default(), &Times::default()),
             Err(Error::UnsupportedFormat(_))
         ));
     }

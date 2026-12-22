@@ -50,6 +50,10 @@ struct Args {
     #[arg(long)]
     dng_only: bool,
 
+    /// Zeigen, wie viel Zeit jeder Arbeitsschritt braucht
+    #[arg(long)]
+    timings: bool,
+
     /// CPU und Grafikkarten neu messen, die schnellste Variante merken und beenden
     #[arg(long, conflicts_with = "directories")]
     benchmark: bool,
@@ -120,11 +124,11 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     let engine =
         select::select(&config, &mut |line| println!("{line}")).map_err(|e| e.to_string())?;
     println!("Rechnet auf: {}", engine.name());
-    Ok(stack_all(&plan.jobs, &config, &engine))
+    Ok(stack_all(&plan.jobs, &config, &engine, args.timings))
 }
 
 /// A failed stack does not stop the others.
-fn stack_all(jobs: &[StackJob], config: &Config, engine: &Engine) -> ExitCode {
+fn stack_all(jobs: &[StackJob], config: &Config, engine: &Engine, timings: bool) -> ExitCode {
     let (mut failed, mut incomplete) = (0, 0);
     for job in jobs {
         let start = Instant::now();
@@ -149,6 +153,13 @@ fn stack_all(jobs: &[StackJob], config: &Config, engine: &Engine) -> ExitCode {
                     report.used,
                     start.elapsed().as_secs_f64()
                 );
+                if timings {
+                    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+                    println!("  Zeit je Schritt, {threads} Kerne (Lesen läuft nebenher):");
+                    for (step, seconds) in &report.times {
+                        println!("  {seconds:6.1} s  {step}");
+                    }
+                }
                 if let Some(reason) = report.gpu_refused {
                     println!("  Hinweis: auf der CPU gerechnet, {reason}");
                 }
