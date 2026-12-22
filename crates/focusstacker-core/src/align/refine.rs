@@ -14,7 +14,7 @@ use crate::transform::Transform;
 /// Eight entries of the matrix, contrast and brightness.
 const UNKNOWNS: usize = 10;
 const STEPS: usize = 15;
-/// Movement of the corners in pixels below which a level is finished.
+/// Movement of all corners together in pixels below which a level is finished.
 const CONVERGED: f64 = 0.003;
 
 pub struct Level {
@@ -84,12 +84,25 @@ pub fn refine(
     for level in (0..frame.len().min(target.len())).rev() {
         let scale = f64::from(1u32 << level);
         let mut local = inverse.enlarged(1.0 / scale, 0.0);
+        // Movement of the corners in the previous step, None after a jump.
+        let mut previous: Option<[f64; 8]> = None;
         for _ in 0..STEPS {
             let sums = accumulate(&frame[level], &target[level], &local);
             let next = sums.step(&local, model)?;
             let moved = movement(&local, &next, &target[level]);
-            local = next;
-            if moved < CONVERGED {
+            let ratio = previous.map_or(0.0, |previous| {
+                product(&moved, &previous) / product(&previous, &previous)
+            });
+            // Noise makes every step too short by about the same factor. The steps still to
+            // come then form a geometric series and can be taken at once.
+            let rest = if (0.2..0.95).contains(&ratio) {
+                ratio / (1.0 - ratio)
+            } else {
+                0.0
+            };
+            previous = (rest == 0.0).then_some(moved);
+            local = beyond(&local, &next, rest);
+            if product(&moved, &moved).sqrt() < CONVERGED {
                 break;
             }
         }
@@ -98,15 +111,27 @@ pub fn refine(
     Some(inverse.inverse()).filter(|t| t.0.iter().all(|v| v.is_finite()))
 }
 
-fn movement(a: &Transform, b: &Transform, level: &Level) -> f64 {
+fn movement(a: &Transform, b: &Transform, level: &Level) -> [f64; 8] {
     let (w, h) = (level.width as f64, level.height as f64);
-    [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
-        .into_iter()
-        .map(|(x, y)| {
-            let (p, q) = (a.apply(x, y), b.apply(x, y));
-            (p.0 - q.0).hypot(p.1 - q.1)
-        })
-        .fold(0.0, f64::max)
+    let mut result = [0.0; 8];
+    let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)];
+    for (pair, (x, y)) in result.chunks_mut(2).zip(corners) {
+        let (p, q) = (a.apply(x, y), b.apply(x, y));
+        pair.copy_from_slice(&[q.0 - p.0, q.1 - p.1]);
+    }
+    result
+}
+
+/// Continues the step from `a` to `b` by `rest` of its length.
+fn beyond(a: &Transform, b: &Transform, rest: f64) -> Transform {
+    Transform(std::array::from_fn(|i| {
+        let (a, b) = (a.0[i] / a.0[8], b.0[i] / b.0[8]);
+        b + rest * (b - a)
+    }))
+}
+
+fn product(a: &[f64; 8], b: &[f64; 8]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
 /// Normal equations in coordinates that are centred and scaled for the sake of accuracy.

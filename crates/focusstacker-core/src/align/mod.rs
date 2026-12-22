@@ -88,7 +88,8 @@ pub fn align(
     if from_features.is_none() && config.phase_corr_fallback {
         match by_phase(frame, target, config) {
             Ok(transform) => {
-                warnings.push("Verschiebung aus Phasenkorrelation".into());
+                warnings.clear();
+                warnings.push("über Phasenkorrelation ausgerichtet, bitte prüfen".into());
                 from_features = Some((transform, 0));
             }
             Err(reason) => warnings.push(reason),
@@ -165,12 +166,19 @@ fn by_features(
         methods.push((Detector::Sift, Descriptor::Sift, MatchMethod::Knn));
     }
     let step = automatic_subsample(frame.width, frame.height, config);
+    let mut failures = Vec::new();
     for method in methods {
-        match align_with(frame, target, config, method, step, warnings) {
-            Ok(found) => return Some(found),
-            Err(reason) => warnings.push(format!("{:?}: {reason}", method.0)),
+        let mut notes = Vec::new();
+        match align_with(frame, target, config, method, step, &mut notes) {
+            // That an earlier method failed has no consequence for the result.
+            Ok(found) => {
+                warnings.append(&mut notes);
+                return Some(found);
+            }
+            Err(reason) => failures.push(format!("{:?}: {reason}", method.0)),
         }
     }
+    warnings.append(&mut failures);
     None
 }
 
@@ -225,10 +233,6 @@ fn align_with(
         if step == 1 {
             return Err(format!("nur {} von {needed} Treffern", pairs.len()));
         }
-        warnings.push(format!(
-            "{detector:?}: nur {} von {needed} Treffern, neuer Versuch in voller Größe",
-            pairs.len()
-        ));
         step = 1;
     };
     let small = fit::fit(&pairs, config, f64::from(step), warnings)?;

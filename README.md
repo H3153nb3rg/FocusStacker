@@ -24,6 +24,9 @@ focusstacker -c makro.json -o ergebnisse --dry-run --recursive aufnahmen
 - Ergeben zwei Verzeichnisse denselben Dateinamen, bricht das Programm vor der Verarbeitung ab.
 - Zahlen in Dateinamen werden nach ihrem Wert sortiert: `bild9` kommt vor `bild10`.
 - Lässt sich ein Bild nicht lesen oder nicht ausrichten, entsteht das Ergebnis ohne dieses Bild und mit einer Warnung.
+- Ist das Referenzbild unlesbar, tritt das nächste lesbare Bild an seine Stelle.
+- Ein fehlgeschlagener Stapel hält die übrigen nicht auf. Am Ende eines Laufs mit mehreren Stapeln steht, welche fehlgeschlagen oder unvollständig sind.
+- `--timings` zeigt, wie viel Zeit jeder Arbeitsschritt braucht.
 - Rückgabewert: 0 bei Erfolg, 1 bei einem Fehler, 2 wenn in einem Ergebnis Bilder fehlen.
 
 ## Grafikkarte

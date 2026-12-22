@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rawler::RawImage;
 use rawler::decoders::{RawDecodeParams, RawMetadata};
@@ -20,6 +20,8 @@ use crate::metadata::{Metadata, color_profile};
 use crate::timing::Times;
 use crate::{Error, Result};
 
+static DRIVE: Mutex<()> = Mutex::new(());
+
 pub(crate) struct RawReader;
 
 impl ImageReader for RawReader {
@@ -29,9 +31,12 @@ impl ImageReader for RawReader {
 
     fn read(&self, path: &Path, raw: &RawConfig, times: &Times) -> Result<Frame> {
         // In one go, so that a slow drive shows up in the measured times.
-        let bytes = times
-            .measure("Dateien lesen", || std::fs::read(path))
-            .map_err(|e| Error::io(path, e))?;
+        // One file at a time, because hard disks are slow with several.
+        let bytes = {
+            let _drive = DRIVE.lock().unwrap_or_else(|e| e.into_inner());
+            times.measure("Dateien lesen", || std::fs::read(path))
+        }
+        .map_err(|e| Error::io(path, e))?;
         let unpack = || -> rawler::Result<(RawImage, RawMetadata)> {
             let source = RawSource::new_from_shared_vec(Arc::new(bytes)).with_path(path);
             let decoder = rawler::get_decoder(&source)?;

@@ -96,8 +96,12 @@ fn run_on(
         let file = &job.frames[index];
         let mut notes = Vec::new();
         match (&mut stack, frame) {
-            (None, frame) => {
-                let frame = frame?;
+            // The next readable frame takes the place of a damaged reference.
+            (None, Err(error)) => report.skipped.push((file.clone(), error.to_string())),
+            (None, Ok(frame)) => {
+                if index != job.reference {
+                    notes.push("ersetzt die unlesbare Referenz".into());
+                }
                 stack = Some(times.measure(FUSE, || {
                     Stack::new(engine, index, frame, order.len(), config)
                 })?);
@@ -129,7 +133,10 @@ fn run_on(
         advance(file, notes);
         Ok(())
     })?;
-    let mut stack = stack.expect("a stack has at least one frame");
+    let Some(mut stack) = stack else {
+        let reason = report.skipped.swap_remove(0).1;
+        return Err(Error::Stack(format!("kein Bild ist lesbar: {reason}")));
+    };
 
     if two_passes {
         let mut transforms = placed.iter();
@@ -140,7 +147,7 @@ fn run_on(
             let image = frame?.image;
             stack.check_size(&job.frames[index], &image)?;
             times.measure(FUSE, || {
-                if index == job.reference {
+                if index == stack.reference_index {
                     stack.fusion.add_reference(index as u32, image)
                 } else {
                     stack.fusion.add(index as u32, image, transform.as_ref())
@@ -166,8 +173,9 @@ fn run_on(
     Ok(report)
 }
 
-/// Calls `work` for the frames in the given order. The next frame is read meanwhile, which
-/// keeps the processor busy without filling the memory.
+/// Calls `work` for the frames in the given order. Meanwhile several threads read the next
+/// frames, because much of the work on raw files uses only one core. Each thread holds at most
+/// one finished frame, which limits the memory.
 fn read_ahead(
     job: &StackJob,
     order: &[usize],
@@ -175,26 +183,36 @@ fn read_ahead(
     times: &Times,
     mut work: impl FnMut(usize, Result<Frame>) -> Result<()>,
 ) -> Result<()> {
-    let (sender, receiver) = sync_channel(1);
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let readers = (cores / 4).clamp(2, MOST_READERS).min(order.len()).max(1);
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            // Moved in, so that the receiver notices the end.
-            let sender = sender;
-            for &index in order {
-                let frame = read_frame(&job.frames[index], &config.raw, times);
-                if sender.send((index, frame)).is_err() {
-                    return;
-                }
-            }
-        });
-        // Dropped before the scope waits for the reader, also in case of an error.
-        let frames = receiver;
-        while let Ok((index, frame)) = times.measure("Auf Bilder warten", || frames.recv()) {
+        // Dropped before the scope waits for the readers, also in case of an error.
+        let receivers: Vec<_> = (0..readers)
+            .map(|reader| {
+                let (sender, receiver) = sync_channel(0);
+                scope.spawn(move || {
+                    for &index in order.iter().skip(reader).step_by(readers) {
+                        let frame = read_frame(&job.frames[index], &config.raw, times);
+                        if sender.send(frame).is_err() {
+                            return;
+                        }
+                    }
+                });
+                receiver
+            })
+            .collect();
+        for (position, &index) in order.iter().enumerate() {
+            let frame = times
+                .measure("Auf Bilder warten", || receivers[position % readers].recv())
+                .map_err(|_| Error::Stack("unerwarteter Fehler beim Lesen".into()))?;
             work(index, frame)?;
         }
         Ok(())
     })
 }
+
+/// While it is developed, a frame of 20 megapixels needs about one gigabyte.
+const MOST_READERS: usize = 4;
 
 struct Stack<'a> {
     width: usize,
@@ -389,6 +407,15 @@ mod tests {
         let quality = psnr(&read_tiff(&job.output), &stack.sharp, 16);
         let reference = psnr(&stack.frames[4], &stack.sharp, 16);
         assert!(quality > reference + 3.0, "{quality} {reference}");
+
+        // A damaged reference is replaced by its neighbour, also with two passes.
+        std::fs::write(&job.frames[job.reference], b"kein Bild").unwrap();
+        let mut config = Config::default();
+        for stacker in [Stacker::Pyramid, Stacker::DepthMap] {
+            config.stack.stacker = stacker;
+            let report = run(&job, &config, &Engine::Cpu, &mut |_| ()).unwrap();
+            assert_eq!((report.used, report.skipped.len()), (6, 3));
+        }
 
         let mut strict = Config::default();
         strict.align.abort_abnormal = true;

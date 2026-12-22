@@ -1,8 +1,10 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::Parser;
+use focusstacker_core::Error;
 use focusstacker_core::config::{Config, RawConfig};
 use focusstacker_core::engine::Engine;
 use focusstacker_core::gpu::select;
@@ -129,10 +131,11 @@ fn run(args: &Args) -> Result<ExitCode, String> {
 
 /// A failed stack does not stop the others.
 fn stack_all(jobs: &[StackJob], config: &Config, engine: &Engine, timings: bool) -> ExitCode {
-    let (mut failed, mut incomplete) = (0, 0);
+    let start_of_all = Instant::now();
+    let (mut failed, mut incomplete) = (Vec::new(), Vec::new());
     for job in jobs {
         let start = Instant::now();
-        let result = pipeline::run(job, config, engine, &mut |progress| {
+        let mut show = |progress: pipeline::Progress| {
             println!(
                 "{}: {}/{} {}",
                 job.name,
@@ -143,7 +146,12 @@ fn stack_all(jobs: &[StackJob], config: &Config, engine: &Engine, timings: bool)
             for note in progress.notes {
                 println!("  Hinweis: {note}");
             }
-        });
+        };
+        // Even a bug that one stack brings to light must not stop the others.
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            pipeline::run(job, config, engine, &mut show)
+        }))
+        .unwrap_or_else(|_| Err(Error::Stack("unerwarteter Fehler im Programm".into())));
         match result {
             Ok(report) => {
                 println!(
@@ -164,7 +172,12 @@ fn stack_all(jobs: &[StackJob], config: &Config, engine: &Engine, timings: bool)
                     println!("  Hinweis: auf der CPU gerechnet, {reason}");
                 }
                 if !report.skipped.is_empty() {
-                    incomplete += 1;
+                    incomplete.push(format!(
+                        "{}: {} von {} Bildern fehlen",
+                        job.name,
+                        report.skipped.len(),
+                        job.frames.len()
+                    ));
                 }
                 for (path, reason) in report.skipped {
                     eprintln!("Warnung: {} fehlt im Ergebnis: {reason}", path.display());
@@ -172,14 +185,25 @@ fn stack_all(jobs: &[StackJob], config: &Config, engine: &Engine, timings: bool)
             }
             Err(error) => {
                 eprintln!("Fehler: {}: {error}", job.name);
-                failed += 1;
+                failed.push(format!("{}: fehlgeschlagen", job.name));
             }
         }
     }
-    if failed > 0 {
-        eprintln!("{failed} von {} Stapeln fehlgeschlagen", jobs.len());
+    if jobs.len() > 1 {
+        println!(
+            "Fertig: {} von {} Stapeln vollständig in {:.0} s",
+            jobs.len() - failed.len() - incomplete.len(),
+            jobs.len(),
+            start_of_all.elapsed().as_secs_f64()
+        );
+        // The messages above have scrolled away in a long run.
+        for line in failed.iter().chain(&incomplete) {
+            println!("  {line}");
+        }
+    }
+    if !failed.is_empty() {
         ExitCode::FAILURE
-    } else if incomplete > 0 {
+    } else if !incomplete.is_empty() {
         ExitCode::from(INCOMPLETE)
     } else {
         ExitCode::SUCCESS

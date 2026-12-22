@@ -78,4 +78,18 @@ fn stacks_directories_and_reports_missing_frames() {
     let output = focusstacker(root.path(), &["-o", "neu/ziel", "--overwrite", "käfer"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(text(&output.stderr).contains("0.png fehlt im Ergebnis"));
+
+    // One hopeless stack does not stop the next one, and the end sums everything up.
+    std::fs::create_dir(root.path().join("defekt")).unwrap();
+    std::fs::write(root.path().join("defekt/0.png"), b"defekt").unwrap();
+    let output = focusstacker(root.path(), &["-o", "alle", "defekt", "käfer", "blüte"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(root.path().join("alle/blüte.tif").exists());
+    let summary = text(&output.stdout);
+    assert!(summary.contains("1 von 3 Stapeln vollständig"), "{summary}");
+    assert!(summary.contains("defekt: fehlgeschlagen"), "{summary}");
+    assert!(
+        summary.contains("käfer: 1 von 5 Bildern fehlen"),
+        "{summary}"
+    );
 }
