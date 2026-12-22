@@ -134,8 +134,9 @@ pub fn align(
     }
 }
 
-/// Correlation that an alignment must reach if no features confirm it.
-const WITHOUT_FEATURES: f64 = 0.9;
+/// Correlation of the local detail that an alignment must reach if no features confirm it.
+/// Neighbours in real stacks reach 0.4 to 0.8, unrelated images stay near 0.
+const WITHOUT_FEATURES: f64 = 0.3;
 
 /// Tries the configured method at reduced size, then at full size, then SIFT instead of ORB.
 fn by_features(

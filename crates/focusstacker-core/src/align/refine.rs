@@ -8,7 +8,7 @@
 use rayon::prelude::*;
 
 use crate::config::Transform as Model;
-use crate::filter::{convolve, gaussian_kernel, reduce};
+use crate::filter::{convolve, gaussian, gaussian_kernel, reduce};
 use crate::transform::Transform;
 
 /// Eight entries of the matrix, contrast and brightness.
@@ -23,29 +23,45 @@ pub struct Level {
     gray: Vec<f32>,
 }
 
-/// Smoothed copies of a gray image, each half as large as the one before.
+/// Local detail of a gray image at several sizes, each half as large as the one before.
+///
+/// Only detail tells where things are. The brightness of larger areas also changes with the
+/// focus, because blurred highlights spread, and would pull the result away. Dividing by the
+/// local contrast gives faint and strong structures the same say.
 pub fn levels(gray: &[f32], width: usize, height: usize) -> Vec<Level> {
     const SMALLEST: usize = 24;
     let kernel = gaussian_kernel(1.0, 3);
-    let mut levels = vec![Level {
-        width,
-        height,
-        gray: convolve::<1>(gray, width, height, &kernel),
-    }];
-    loop {
-        let last = &levels[levels.len() - 1];
-        let (w, h) = (last.width.div_ceil(2), last.height.div_ceil(2));
-        if w.min(h) < SMALLEST {
-            return levels;
-        }
-        let gray = reduce::<1>(&last.gray, last.width, last.height, &kernel);
-        levels.push(Level {
-            width: w,
-            height: h,
+    let detail = |gray: &[f32], width, height| {
+        let area = gaussian::<1>(gray, width, height, AREA);
+        let gray: Vec<f32> = gray.iter().zip(area).map(|(v, a)| v - a).collect();
+        let squares: Vec<f32> = gray.iter().map(|v| v * v).collect();
+        let variance = gaussian::<1>(&squares, width, height, AREA);
+        let gray = gray
+            .iter()
+            .zip(variance)
+            .map(|(v, s)| v / (s + NOISE * NOISE).sqrt())
+            .collect();
+        Level {
+            width,
+            height,
             gray,
-        });
+        }
+    };
+    let (mut w, mut h) = (width, height);
+    let mut smooth = convolve::<1>(gray, w, h, &kernel);
+    let mut levels = vec![detail(&smooth, w, h)];
+    while w.div_ceil(2).min(h.div_ceil(2)) >= SMALLEST {
+        smooth = reduce::<1>(&smooth, w, h, &kernel);
+        (w, h) = (w.div_ceil(2), h.div_ceil(2));
+        levels.push(detail(&smooth, w, h));
     }
+    levels
 }
+
+/// Width of the neighbourhood whose mean is removed, in pixels of the level.
+const AREA: f64 = 4.0;
+/// Contrast on the 16-bit scale below which detail counts less, because it is mostly noise.
+const NOISE: f32 = 600.0;
 
 /// Correlation of the target with the frame moved by `transform`, at the finest level.
 pub fn correlation(frame: &[Level], target: &[Level], transform: &Transform) -> f64 {

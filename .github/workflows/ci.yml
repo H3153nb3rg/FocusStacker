@@ -12,16 +12,57 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+  linux:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libopencv-dev clang libclang-dev
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: rustup default stable
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+
+  windows:
+    runs-on: windows-latest
+    env:
+      # OpenCV and the C runtime become part of the program, so that a single file is enough.
+      VCPKGRS_TRIPLET: x64-windows-static
+      VCPKG_DEFAULT_TRIPLET: x64-windows-static
+      VCPKG_BINARY_SOURCES: clear;files,D:\vcpkg-cache,readwrite
+      OPENCV_MSVC_CRT: static
+      RUSTFLAGS: -C target-feature=+crt-static
+      # The installed Clang is older than the library of Visual Studio demands. It only reads
+      # the OpenCV headers.
+      OPENCV_CLANG_ARGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: D:\vcpkg-cache
+          key: opencv-windows-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: opencv-windows-
+      - name: OpenCV
+        shell: pwsh
+        run: |
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force D:\vcpkg-cache | Out-Null
+          Add-Content "$env:VCPKG_INSTALLATION_ROOT\triplets\x64-windows-static.cmake" "`nset(VCPKG_BUILD_TYPE release)"
+          vcpkg install "opencv4[core,calib3d,fs,intrinsics,thread]:x64-windows-static"
+      - uses: actions/cache/save@v4
+        with:
+          path: D:\vcpkg-cache
+          key: opencv-windows-${{ hashFiles('.github/workflows/ci.yml') }}
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      # One profile only, because OpenCV was built without the debug libraries.
+      - run: cargo test --workspace --locked --release
+      - run: cargo build --locked --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: focusstacker-windows
+          path: |
+            target/release/focusstacker.exe
+            README.md
+            LICENSE
+            COPYING

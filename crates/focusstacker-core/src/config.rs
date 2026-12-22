@@ -229,8 +229,8 @@ pub struct AlignConfig {
     /// Zielgröße der Merkmalssuche in Megapixeln bei automatischer Verkleinerung.
     pub resolution_target: f64,
     pub min_good_matches: u32,
-    /// Ausrichtung nach der Merkmalssuche direkt auf den Helligkeitswerten verfeinern. Das ist
-    /// deutlich genauer und hilft auch, wenn Merkmale fehlen (keine Option von shinestacker).
+    /// Ausrichtung nach der Merkmalssuche direkt auf den Helligkeitswerten verfeinern. Das
+    /// hilft vor allem, wenn Merkmale fehlen oder ungenau sind (keine Option von shinestacker).
     pub direct_refine: bool,
     pub phase_corr_fallback: bool,
     /// Bei einer unplausiblen Transformation abbrechen, statt das Bild zu überspringen.

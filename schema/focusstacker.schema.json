@@ -193,7 +193,7 @@
           "default": "ORB"
         },
         "direct_refine": {
-          "description": "Ausrichtung nach der Merkmalssuche direkt auf den Helligkeitswerten verfeinern. Das ist\ndeutlich genauer und hilft auch, wenn Merkmale fehlen (keine Option von shinestacker).",
+          "description": "Ausrichtung nach der Merkmalssuche direkt auf den Helligkeitswerten verfeinern. Das\nhilft vor allem, wenn Merkmale fehlen oder ungenau sind (keine Option von shinestacker).",
           "type": "boolean",
           "default": true
         },

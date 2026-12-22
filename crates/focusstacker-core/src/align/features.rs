@@ -7,6 +7,11 @@ use opencv::prelude::*;
 
 use crate::config::{AlignConfig, Descriptor, Detector, MatchMethod};
 
+// OpenCV needs this Windows library when it is linked statically, but vcpkg does not name it.
+#[cfg(windows)]
+#[link(name = "ole32")]
+unsafe extern "system" {}
+
 pub struct Features {
     points: Vec<[f32; 2]>,
     descriptors: Mat,

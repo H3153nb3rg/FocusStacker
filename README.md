@@ -6,7 +6,9 @@ Die funktionale Vorlage ist [shinestacker](https://github.com/lucalista/shinesta
 
 ## Stand
 
-Etappe 1 von 5: Konfiguration, Verzeichnisplanung, Leser für ORF, DNG und PNG, Umwandlung von ORF in DNG, TIFF-Ausgabe und künstliche Teststapel sind vorhanden. **Das Stacken selbst fehlt noch.** Bisher arbeiten nur `--dry-run` und `--dng-only`.
+Etappe 2 von 5: Das Programm richtet Stapel aus, gleicht die Helligkeit ab und verschmilzt sie mit der Pyramidenmethode. Es rechnet bisher **nur auf der CPU**, die GPU folgt in Etappe 3.
+
+Diese Optionen kennt die JSON-Datei schon, sie sind aber noch nicht eingebaut. Das Programm bricht dann vor dem Start mit einer Meldung ab: `depth_map`, `float-64`, `denoise_amount`, `phase_corr_fallback` und eine fest gewählte GPU.
 
 ORF und DNG sind bisher nur mit einer künstlich erzeugten Datei der E-M1 Mark III getestet, nicht mit echten Aufnahmen.
 
@@ -14,14 +16,17 @@ ORF und DNG sind bisher nur mit einer künstlich erzeugten Datei der E-M1 Mark I
 
 ```
 focusstacker --init-config makro.json
-focusstacker -c makro.json -o ergebnisse --dry-run aufnahmen/kaefer aufnahmen/bluete
+focusstacker -c makro.json -o ergebnisse aufnahmen/kaefer aufnahmen/bluete
 focusstacker -c makro.json -o ergebnisse --dry-run --recursive aufnahmen
 ```
 
+- `--dry-run` zeigt nur, was verarbeitet würde.
 - Ohne `--recursive` ist jedes angegebene Verzeichnis genau ein Stapel, Unterverzeichnisse bleiben unbeachtet.
 - Vorhandene Ergebnisse bleiben erhalten, `--overwrite` ersetzt sie.
 - Ergeben zwei Verzeichnisse denselben Dateinamen, bricht das Programm vor der Verarbeitung ab.
 - Zahlen in Dateinamen werden nach ihrem Wert sortiert: `bild9` kommt vor `bild10`.
+- Lässt sich ein Bild nicht lesen oder nicht ausrichten, entsteht das Ergebnis ohne dieses Bild und mit einer Warnung.
+- Rückgabewert: 0 bei Erfolg, 1 bei einem Fehler, 2 wenn in einem Ergebnis Bilder fehlen.
 
 ## Eingabeformate
 
@@ -48,7 +53,11 @@ Die Parameternamen und Standardwerte stammen aus dem Code von shinestacker. Fehl
 }
 ```
 
+Eine Option gibt es zusätzlich zu shinestacker: `align.direct_refine` verfeinert die Ausrichtung nach der Merkmalssuche auf den Helligkeitswerten. Sie ist eingeschaltet.
+
 ## Entwicklung
+
+Zum Bauen sind OpenCV 4 und Clang nötig. Unter Ubuntu genügen `libopencv-dev`, `clang` und `libclang-dev`. Unter Windows kommt OpenCV aus vcpkg und wird fest eingebunden, die nötigen Schritte stehen in [ci.yml](.github/workflows/ci.yml).
 
 ```
 cargo test --workspace
@@ -59,4 +68,4 @@ Das zweite Kommando erzeugt einen künstlichen Stapel. Das scharfe Sollbild lieg
 
 ## Lizenz
 
-[LGPL-3.0](LICENSE), wie shinestacker. Die LGPL ergänzt die [GPL-3.0](COPYING). ORF und DNG verarbeitet die Bibliothek [rawler](https://github.com/dnglab/dnglab) unter LGPL-2.1.
+[LGPL-3.0](LICENSE), wie shinestacker. Die LGPL ergänzt die [GPL-3.0](COPYING). ORF und DNG verarbeitet die Bibliothek [rawler](https://github.com/dnglab/dnglab) unter LGPL-2.1, die Merkmalssuche [OpenCV](https://opencv.org) unter Apache-2.0.
