@@ -1,7 +1,7 @@
 //! Quality measures against a known sharp image and known transformations.
 
 use crate::image::{Image, MAX_VALUE};
-use crate::synth::Similarity;
+use crate::transform::Transform;
 
 /// Peak signal-to-noise ratio in dB, ignoring `margin` pixels at every edge.
 pub fn psnr(a: &Image, b: &Image, margin: usize) -> f64 {
@@ -52,7 +52,7 @@ pub fn ssim(a: &Image, b: &Image, margin: usize) -> f64 {
 }
 
 /// Largest distance in pixels between two transformations at the image corners.
-pub fn corner_error(a: &Similarity, b: &Similarity, width: usize, height: usize) -> f64 {
+pub fn corner_error(a: &Transform, b: &Transform, width: usize, height: usize) -> f64 {
     let (w, h) = (width as f64 - 1.0, height as f64 - 1.0);
     [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
         .into_iter()
@@ -88,12 +88,8 @@ mod tests {
 
     #[test]
     fn corner_error_of_a_shift() {
-        let shift = Similarity {
-            dx: 3.0,
-            dy: 4.0,
-            ..Similarity::IDENTITY
-        };
-        let error = corner_error(&Similarity::IDENTITY, &shift, 100, 50);
+        let shift = Transform::affine([1.0, 0.0, 3.0, 0.0, 1.0, 4.0]);
+        let error = corner_error(&Transform::IDENTITY, &shift, 100, 50);
         assert!((error - 5.0).abs() < 1e-12);
     }
 }

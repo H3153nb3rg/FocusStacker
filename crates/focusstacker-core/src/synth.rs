@@ -4,6 +4,7 @@
 //! focused on one depth. Defocus is a Gaussian whose width grows with the distance from the
 //! focused depth. It does not model occlusion at depth edges.
 
+use crate::filter::gaussian;
 use crate::image::{CHANNELS, Image, MAX_VALUE};
 
 /// Maps scene coordinates to frame coordinates: rotation and scale about the origin, then shift.
@@ -102,18 +103,28 @@ pub fn generate(config: &SynthConfig) -> SynthStack {
     let mut random = Random(config.seed);
     let (w, h) = (config.width, config.height);
     let sharp = texture(w, h, &mut random);
-    let depth: Vec<f64> = (0..w * h)
+    let mut depth: Vec<f64> = (0..w * h)
         .map(|i| {
             let (u, v) = ((i % w) as f64 / w as f64, (i / w) as f64 / h as f64);
             let bump = (-((u - 0.6).powi(2) + (v - 0.4).powi(2)) / 0.03).exp();
-            (0.7 * (0.5 * u + 0.5 * v) + 0.3 * bump).clamp(0.0, 1.0)
+            0.7 * (0.5 * u + 0.5 * v) + 0.3 * bump
         })
         .collect();
+    // The full range, so that the first and the last frame also have sharp areas.
+    let (low, high) = depth
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), d| (a.min(*d), b.max(*d)));
+    depth
+        .iter_mut()
+        .for_each(|d| *d = (*d - low) / (high - low));
 
     // Blurred copies at fixed widths; each pixel interpolates between its two neighbours.
     const LEVELS: usize = 12;
     let blurred: Vec<Image> = (0..=LEVELS)
-        .map(|i| gaussian(&sharp, config.max_blur * i as f64 / LEVELS as f64))
+        .map(|i| {
+            let sigma = config.max_blur * i as f64 / LEVELS as f64;
+            Image::from_data(w, h, gaussian::<CHANNELS>(sharp.data(), w, h, sigma))
+        })
         .collect();
 
     let reference = config.frames / 2;
@@ -204,52 +215,6 @@ fn texture(w: usize, h: usize, random: &mut Random) -> Image {
         }
     }
     image
-}
-
-/// Separable Gaussian with mirrored borders.
-fn gaussian(image: &Image, sigma: f64) -> Image {
-    if sigma <= 0.0 {
-        return image.clone();
-    }
-    let radius = (3.5 * sigma).ceil() as isize;
-    let mut kernel: Vec<f32> = (-radius..=radius)
-        .map(|i| (-(i as f64).powi(2) / (2.0 * sigma * sigma)).exp() as f32)
-        .collect();
-    let sum: f32 = kernel.iter().sum();
-    kernel.iter_mut().for_each(|k| *k /= sum);
-
-    let (w, h) = (image.width(), image.height());
-    let pass = |source: &Image, horizontal: bool| {
-        let mut result = Image::new(w, h);
-        for y in 0..h {
-            for x in 0..w {
-                let mut sum = [0.0; CHANNELS];
-                for (k, offset) in kernel.iter().zip(-radius..) {
-                    let p = if horizontal {
-                        source.pixel(mirror(x as isize + offset, w), y)
-                    } else {
-                        source.pixel(x, mirror(y as isize + offset, h))
-                    };
-                    for c in 0..CHANNELS {
-                        sum[c] += k * p[c];
-                    }
-                }
-                result.set_pixel(x, y, sum);
-            }
-        }
-        result
-    };
-    pass(&pass(image, true), false)
-}
-
-/// Reflection without repeating the edge pixel (`BORDER_REFLECT_101`).
-fn mirror(i: isize, n: usize) -> usize {
-    if n == 1 {
-        return 0;
-    }
-    let period = 2 * (n as isize - 1);
-    let i = i.rem_euclid(period);
-    i.min(period - i) as usize
 }
 
 /// Bicubic resampling (Catmull-Rom) with replicated borders.

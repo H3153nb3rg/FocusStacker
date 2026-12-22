@@ -1,14 +1,20 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use clap::Parser;
 use focusstacker_core::config::{Config, RawConfig};
+use focusstacker_core::pipeline;
 use focusstacker_core::plan::{Plan, PlanOptions, StackJob, plan};
 use focusstacker_core::raw::convert_to_dng;
 
 /// Focus-Stacking im Stapelbetrieb: ein 16-Bit-TIFF je Eingabeverzeichnis.
 #[derive(Parser)]
-#[command(version, about)]
+#[command(
+    version,
+    about,
+    after_help = "Rückgabewert: 0 bei Erfolg, 1 bei einem Fehler, 2 wenn in einem Ergebnis Bilder fehlen."
+)]
 struct Args {
     /// Verzeichnisse mit den Bildern je eines Stapels
     #[arg(required_unless_present_any = ["init_config", "schema"])]
@@ -51,9 +57,12 @@ struct Args {
     schema: Option<PathBuf>,
 }
 
+/// Exit code if all results were written but some frames are missing in them.
+const INCOMPLETE: u8 = 2;
+
 fn main() -> ExitCode {
     match run(&Args::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(message) => {
             eprintln!("Fehler: {message}");
             ExitCode::FAILURE
@@ -61,7 +70,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: &Args) -> Result<(), String> {
+fn run(args: &Args) -> Result<ExitCode, String> {
     if let Some(path) = &args.init_config {
         write_new(path, &Config::default().to_json(), args.overwrite)?;
     }
@@ -69,13 +78,16 @@ fn run(args: &Args) -> Result<(), String> {
         write_new(path, &Config::json_schema(), args.overwrite)?;
     }
     if args.init_config.is_some() || args.schema.is_some() {
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     let mut config = match &args.config {
         Some(path) => Config::load(path).map_err(|e| e.to_string())?,
         None => Config::default(),
     };
+    if !args.dng_only {
+        pipeline::check_supported(&config).map_err(|e| e.to_string())?;
+    }
     config.raw.save_dng |= args.save_dng || args.dng_only;
     let options = PlanOptions {
         recursive: args.recursive,
@@ -86,7 +98,7 @@ fn run(args: &Args) -> Result<(), String> {
         plan(&args.directories, &args.output, &config.input, options).map_err(|e| e.to_string())?;
     print_plan(&plan);
     if args.dry_run || plan.jobs.is_empty() {
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     if config.raw.save_dng {
         for job in &plan.jobs {
@@ -94,12 +106,58 @@ fn run(args: &Args) -> Result<(), String> {
         }
     }
     if args.dng_only {
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
-    Err(
-        "Die Bildverarbeitung ist noch nicht eingebaut, bisher gehen nur --dry-run und --dng-only."
-            .into(),
-    )
+    Ok(stack_all(&plan.jobs, &config))
+}
+
+/// A failed stack does not stop the others.
+fn stack_all(jobs: &[StackJob], config: &Config) -> ExitCode {
+    let (mut failed, mut incomplete) = (0, 0);
+    for job in jobs {
+        let start = Instant::now();
+        let result = pipeline::run(job, config, &mut |progress| {
+            println!(
+                "{}: {}/{} {}",
+                job.name,
+                progress.done,
+                progress.total,
+                progress.file.file_name().unwrap_or_default().display()
+            );
+            for note in progress.notes {
+                println!("  Hinweis: {note}");
+            }
+        });
+        match result {
+            Ok(report) => {
+                println!(
+                    "{}: {} aus {} Bildern in {:.1} s",
+                    job.name,
+                    job.output.display(),
+                    report.used,
+                    start.elapsed().as_secs_f64()
+                );
+                if !report.skipped.is_empty() {
+                    incomplete += 1;
+                }
+                for (path, reason) in report.skipped {
+                    eprintln!("Warnung: {} fehlt im Ergebnis: {reason}", path.display());
+                }
+            }
+            Err(error) => {
+                eprintln!("Fehler: {}: {error}", job.name);
+                failed += 1;
+            }
+        }
+    }
+    if failed > 0 {
+        eprintln!("{failed} von {} Stapeln fehlgeschlagen", jobs.len());
+        ExitCode::FAILURE
+    } else if incomplete > 0 {
+        ExitCode::from(INCOMPLETE)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 /// Writes `<output>/<stack>_dng/<frame>.dng` for every ORF file of the stack.

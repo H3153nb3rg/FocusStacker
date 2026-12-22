@@ -21,6 +21,8 @@ pub enum Error {
     UnsupportedFormat(PathBuf),
     #[error("{0}")]
     Plan(String),
+    #[error("{0}")]
+    Stack(String),
 }
 
 impl Error {

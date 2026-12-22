@@ -28,6 +28,7 @@
         "compute_rans_quality": false,
         "descriptor": "ORB",
         "detector": "ORB",
+        "direct_refine": true,
         "enabled": true,
         "fast_subsampling": false,
         "flann_checks": 50,
@@ -190,6 +191,11 @@
         "detector": {
           "$ref": "#/$defs/Detector",
           "default": "ORB"
+        },
+        "direct_refine": {
+          "description": "Ausrichtung nach der Merkmalssuche direkt auf den Helligkeitswerten verfeinern. Das ist\ndeutlich genauer und hilft auch, wenn Merkmale fehlen (keine Option von shinestacker).",
+          "type": "boolean",
+          "default": true
         },
         "enabled": {
           "type": "boolean",

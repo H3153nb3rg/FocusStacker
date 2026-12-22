@@ -129,7 +129,7 @@ impl Default for GpuConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Detector {
     Sift,
@@ -139,7 +139,7 @@ pub enum Detector {
     Brisk,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Descriptor {
     Sift,
@@ -229,6 +229,9 @@ pub struct AlignConfig {
     /// Zielgröße der Merkmalssuche in Megapixeln bei automatischer Verkleinerung.
     pub resolution_target: f64,
     pub min_good_matches: u32,
+    /// Ausrichtung nach der Merkmalssuche direkt auf den Helligkeitswerten verfeinern. Das ist
+    /// deutlich genauer und hilft auch, wenn Merkmale fehlen (keine Option von shinestacker).
+    pub direct_refine: bool,
     pub phase_corr_fallback: bool,
     /// Bei einer unplausiblen Transformation abbrechen, statt das Bild zu überspringen.
     pub abort_abnormal: bool,
@@ -265,6 +268,7 @@ impl Default for AlignConfig {
             fast_subsampling: false,
             resolution_target: 2.0,
             min_good_matches: 20,
+            direct_refine: true,
             phase_corr_fallback: false,
             abort_abnormal: false,
             compute_rans_quality: false,

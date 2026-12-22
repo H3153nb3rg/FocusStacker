@@ -54,6 +54,31 @@ fn write(path: &Path, image: &Image, icc_profile: Option<&[u8]>, orientation: u1
     buffer.flush().map_err(|e| Error::io(path, e))
 }
 
+/// Writes a 16-bit PNG without metadata, for synthetic stacks.
+pub fn write_png16(path: &Path, image: &Image) -> Result<()> {
+    let fail = |e: png::EncodingError| Error::Encode {
+        path: path.into(),
+        message: e.to_string(),
+    };
+    let file = File::create(path).map_err(|e| Error::io(path, e))?;
+    let mut encoder = png::Encoder::new(
+        BufWriter::new(file),
+        image.width() as u32,
+        image.height() as u32,
+    );
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Sixteen);
+    encoder.set_compression(png::Compression::Fast);
+    let bytes: Vec<u8> = image
+        .to_u16()
+        .iter()
+        .flat_map(|v| v.to_be_bytes())
+        .collect();
+    let mut writer = encoder.write_header().map_err(fail)?;
+    writer.write_image_data(&bytes).map_err(fail)?;
+    writer.finish().map_err(fail)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

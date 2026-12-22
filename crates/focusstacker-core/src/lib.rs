@@ -1,15 +1,21 @@
-//! Core library of FocusStacker: configuration, input/output and job planning.
+//! Core library of FocusStacker: configuration, input/output, job planning and the stacking itself.
 //!
 //! The functional model is shinestacker (<https://github.com/lucalista/shinestacker>).
 
+pub mod align;
+pub mod balance;
 pub mod config;
 pub mod error;
+pub mod filter;
 pub mod image;
 pub mod input;
 pub mod metrics;
 pub mod output;
+pub mod pipeline;
 pub mod plan;
+pub mod pyramid;
 pub mod raw;
 pub mod synth;
+pub mod transform;
 
 pub use error::{Error, Result};
