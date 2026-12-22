@@ -524,6 +524,7 @@ name = "focusstacker-core"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "flate2",
  "opencv",
  "png",
  "pollster",

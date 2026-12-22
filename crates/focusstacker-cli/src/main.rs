@@ -40,6 +40,11 @@ struct Args {
     #[arg(long)]
     split: bool,
 
+    /// Zusätzlich ein TIFF mit Ergebnis und Aufnahmen als Ebenen schreiben (wie "layers" in der
+    /// JSON-Datei)
+    #[arg(long)]
+    layers: bool,
+
     /// Vorhandene Dateien ersetzen
     #[arg(long)]
     overwrite: bool,
@@ -109,6 +114,7 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     }
     config.raw.save_dng |= args.save_dng || args.dng_only;
     config.input.split.enabled |= args.split;
+    config.layers.enabled |= args.layers;
     let options = PlanOptions {
         recursive: args.recursive,
         // An existing TIFF says nothing about the DNG files.
@@ -166,6 +172,12 @@ fn stack_all(jobs: &[StackJob], config: &Config, engine: &Engine, timings: bool)
                     report.used,
                     start.elapsed().as_secs_f64()
                 );
+                if let Some((count, wanted)) = report.layers {
+                    println!("  TIFF mit Ebenen: Ergebnis und {count} Aufnahmen");
+                    if count < wanted {
+                        println!("  Hinweis: {wanted} Aufnahmen passen nicht in ein TIFF (4 GiB)");
+                    }
+                }
                 if timings {
                     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
                     println!("  Zeit je Schritt, {threads} Kerne (Lesen läuft nebenher):");

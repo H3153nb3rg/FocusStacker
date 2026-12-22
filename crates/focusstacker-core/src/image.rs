@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use rayon::prelude::*;
 
 use crate::filter::Real;
@@ -59,6 +61,36 @@ impl Image {
         self.data[i..i + CHANNELS].copy_from_slice(&value);
     }
 
+    /// Turns and mirrors the image, so that the EXIF orientation becomes 1.
+    pub fn upright(&self, orientation: u16) -> Cow<'_, Image> {
+        let (w, h) = (self.width, self.height);
+        let (width, height) = if (5..=8).contains(&orientation) {
+            (h, w)
+        } else {
+            (w, h)
+        };
+        // Where the pixel at x, y of the upright image lies in this one.
+        let source: fn(usize, usize, usize, usize) -> (usize, usize) = match orientation {
+            2 => |x, y, w, _| (w - 1 - x, y),
+            3 => |x, y, w, h| (w - 1 - x, h - 1 - y),
+            4 => |x, y, _, h| (x, h - 1 - y),
+            5 => |x, y, _, _| (y, x),
+            6 => |x, y, _, h| (y, h - 1 - x),
+            7 => |x, y, w, h| (w - 1 - y, h - 1 - x),
+            8 => |x, y, w, _| (w - 1 - y, x),
+            _ => return Cow::Borrowed(self),
+        };
+        let mut result = Self::new(width, height);
+        let rows = result.data.par_chunks_mut(width * CHANNELS);
+        rows.enumerate().for_each(|(y, row)| {
+            for (x, pixel) in row.chunks_mut(CHANNELS).enumerate() {
+                let (x, y) = source(x, y, w, h);
+                pixel.copy_from_slice(&self.pixel(x, y));
+            }
+        });
+        Cow::Owned(result)
+    }
+
     /// Rounded and clipped to 16 bits.
     pub fn to_u16(&self) -> Vec<u16> {
         self.data
@@ -84,4 +116,32 @@ pub fn luminance<T: Real>(data: &[T]) -> Vec<T> {
 
 pub fn gray<T: Real>(p: &[T; CHANNELS]) -> T {
     T::from_f64(0.299) * p[0] + T::from_f64(0.587) * p[1] + T::from_f64(0.114) * p[2]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_are_turned_upright() {
+        // 1 2 3
+        // 4 5 6
+        let data = (1..=6).flat_map(|v| [v as f32; 3]).collect();
+        let image = Image::from_data(3, 2, data);
+        for (orientation, width, expected) in [
+            (1, 3, [1, 2, 3, 4, 5, 6]),
+            (2, 3, [3, 2, 1, 6, 5, 4]),
+            (3, 3, [6, 5, 4, 3, 2, 1]),
+            (4, 3, [4, 5, 6, 1, 2, 3]),
+            (5, 2, [1, 4, 2, 5, 3, 6]),
+            (6, 2, [4, 1, 5, 2, 6, 3]),
+            (7, 2, [6, 3, 5, 2, 4, 1]),
+            (8, 2, [3, 6, 2, 5, 1, 4]),
+        ] {
+            let upright = image.upright(orientation);
+            assert_eq!(upright.width(), width);
+            let values: Vec<u16> = upright.to_u16().into_iter().step_by(3).collect();
+            assert_eq!(values, expected, "{orientation}");
+        }
+    }
 }

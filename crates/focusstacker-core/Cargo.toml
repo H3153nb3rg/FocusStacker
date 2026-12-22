@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 bytemuck = "1.25.2"
+flate2 = "1"
 opencv = { version = "0.102", default-features = false, features = ["calib3d", "features2d", "flann"] }
 png = "0.18"
 pollster = "1.0.3"

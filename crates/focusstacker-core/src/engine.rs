@@ -121,7 +121,9 @@ impl<'a> Fusion<'a> {
         }
     }
 
-    fn prepare(&self, mut image: Image, transform: Option<&Transform>) -> Image {
+    /// Moves the image by `transform` and matches its brightness. The result can be added like
+    /// a reference.
+    pub fn prepare(&self, mut image: Image, transform: Option<&Transform>) -> Image {
         if let Some(transform) = transform {
             image = warp(&image, transform, &self.config.align);
         }

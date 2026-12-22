@@ -12,6 +12,7 @@ use crate::engine::{Engine, Fusion};
 use crate::filter::gaussian;
 use crate::image::{CHANNELS, Image, MAX_VALUE};
 use crate::input::{Frame, read_frame};
+use crate::layers::LayerFile;
 use crate::metadata::Metadata;
 use crate::output::write_tiff16;
 use crate::plan::StackJob;
@@ -27,9 +28,18 @@ pub struct Report {
     pub skipped: Vec<(PathBuf, String)>,
     /// Why the CPU computed the stack although a graphics card was chosen.
     pub gpu_refused: Option<String>,
+    /// Frames in the file with layers, if one was written, and how many there should be.
+    pub layers: Option<(usize, usize)>,
     /// Seconds for every step. Reading runs beside the other steps, so the sum exceeds the
     /// total time.
     pub times: Vec<(&'static str, f64)>,
+}
+
+/// Name of the file with layers next to the result.
+fn layer_path(output: &Path) -> PathBuf {
+    let mut name = output.file_stem().unwrap_or_default().to_owned();
+    name.push("-layers.tif");
+    output.with_file_name(name)
 }
 
 const FUSE: &str = "Verschmelzen";
@@ -102,9 +112,17 @@ fn run_on(
                 if index != job.reference {
                     notes.push("ersetzt die unlesbare Referenz".into());
                 }
-                stack = Some(times.measure(FUSE, || {
-                    Stack::new(engine, index, frame, order.len(), config)
-                })?);
+                let layers = match config.layers.enabled {
+                    true => Some(LayerFile::create(layer_path(&job.output))?),
+                    false => None,
+                };
+                let mut new = times.measure(FUSE, || {
+                    Stack::new(engine, index, &frame, order.len(), config, layers)
+                })?;
+                if !two_passes {
+                    new.add(job, index, frame.image, None, config, &times)?;
+                }
+                stack = Some(new);
                 placed.push((index, None));
             }
             (Some(stack), Ok(frame)) => {
@@ -113,14 +131,14 @@ fn run_on(
                     Ok((transform, warnings)) => {
                         notes = warnings;
                         placed.push((index, transform));
-                        let (fusion, transform) = (&mut stack.fusion, transform.as_ref());
-                        times.measure(FUSE, || {
-                            if two_passes {
-                                fusion.measure(frame.image, transform, false);
-                                return Ok(());
-                            }
-                            fusion.add(index as u32, frame.image, transform)
-                        })?;
+                        let transform = transform.as_ref();
+                        if two_passes {
+                            times.measure(FUSE, || {
+                                stack.fusion.measure(frame.image, transform, false);
+                            });
+                        } else {
+                            stack.add(job, index, frame.image, transform, config, &times)?;
+                        }
                     }
                     Err(reason) if config.align.abort_abnormal => {
                         return Err(Error::Stack(format!("{}: {reason}", file.display())));
@@ -146,13 +164,7 @@ fn run_on(
             // The weights already contain this frame, so it cannot be left out any more.
             let image = frame?.image;
             stack.check_size(&job.frames[index], &image)?;
-            times.measure(FUSE, || {
-                if index == stack.reference_index {
-                    stack.fusion.add_reference(index as u32, image)
-                } else {
-                    stack.fusion.add(index as u32, image, transform.as_ref())
-                }
-            })?;
+            stack.add(job, index, image, transform.as_ref(), config, &times)?;
             advance(&job.frames[index], Vec::new());
             Ok(())
         })?;
@@ -165,8 +177,15 @@ fn run_on(
             denoise(&image, config.stack.denoise_amount)
         });
     }
-    times.measure("Schärfen und TIFF schreiben", || {
-        sharpen(&mut image, config);
+    times.measure("Schärfen", || sharpen(&mut image, config));
+    if let Some(layers) = stack.layers {
+        let count = times.measure("Ebenen schreiben", || {
+            layers.finish(&image, &stack.metadata)
+        })?;
+        report.layers = Some(count);
+    }
+    // Last, because a later run takes the stack for finished if this file exists.
+    times.measure("TIFF schreiben", || {
         write_tiff16(&job.output, &image, &stack.metadata)
     })?;
     report.times = times.steps();
@@ -224,17 +243,19 @@ struct Stack<'a> {
     neighbour: Option<(usize, Outline, Transform)>,
     fusion: Fusion<'a>,
     metadata: Metadata,
+    layers: Option<LayerFile>,
 }
 
 impl<'a> Stack<'a> {
     fn new(
         engine: &'a Engine,
         index: usize,
-        frame: Frame,
+        frame: &Frame,
         frames: usize,
         config: &Config,
+        layers: Option<LayerFile>,
     ) -> Result<Self> {
-        let image = frame.image;
+        let image = &frame.image;
         let (width, height) = (image.width(), image.height());
         if let Engine::Gpu(gpu) = engine
             && let Some(reason) = gpu.refuses(width, height, frames, config)
@@ -245,17 +266,50 @@ impl<'a> Stack<'a> {
             width,
             height,
             reference_index: index,
-            reference: Outline::new(&image),
+            reference: Outline::new(image),
             neighbour: None,
-            fusion: Fusion::new(engine, &image, frames, config)?,
-            metadata: frame.metadata,
+            fusion: Fusion::new(engine, image, frames, config)?,
+            metadata: frame.metadata.clone(),
+            layers,
         };
         if Fusion::needs_measuring(config) {
-            stack.fusion.measure(image, None, true);
-        } else {
-            stack.fusion.add_reference(index as u32, image)?;
+            stack.fusion.measure(image.clone(), None, true);
         }
         Ok(stack)
+    }
+
+    /// Fuses a frame and stores it as a layer. The reference keeps its brightness.
+    fn add(
+        &mut self,
+        job: &StackJob,
+        index: usize,
+        mut image: Image,
+        transform: Option<&Transform>,
+        config: &Config,
+        times: &Times,
+    ) -> Result<()> {
+        let is_reference = index == self.reference_index;
+        let Some(layers) = &mut self.layers else {
+            return times.measure(FUSE, || match is_reference {
+                true => self.fusion.add_reference(index as u32, image),
+                false => self.fusion.add(index as u32, image, transform),
+            });
+        };
+        if !is_reference {
+            image = times.measure(FUSE, || self.fusion.prepare(image, transform));
+        }
+        if index.is_multiple_of(config.layers.every as usize) {
+            let name = job.frames[index].file_stem().unwrap_or_default();
+            times.measure("Ebenen packen", || {
+                layers.add(
+                    index,
+                    &name.to_string_lossy(),
+                    &image,
+                    self.metadata.orientation,
+                )
+            })?;
+        }
+        times.measure(FUSE, || self.fusion.add_reference(index as u32, image))
     }
 
     fn check_size(&self, file: &Path, image: &Image) -> Result<()> {
@@ -499,9 +553,11 @@ mod tests {
         };
         let steps = check("Tiefenkarte", &|c| {
             c.stack.stacker = Stacker::DepthMap;
+            c.layers.enabled = true;
             c.stack.depth_map.energy_gauss_sigma = 2.0;
         });
         assert_eq!(steps, 9 + 8);
+        assert!(directory.path().join("Tiefenkarte-layers.tif").exists());
         let steps = check("float-64 mit Entrauschen", &|c| {
             c.stack.pyramid.float_type = FloatType::Float64;
             c.stack.denoise_amount = 1.0;

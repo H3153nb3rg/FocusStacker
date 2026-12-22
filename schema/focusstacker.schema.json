@@ -92,6 +92,13 @@
         "step_process": true
       }
     },
+    "layers": {
+      "$ref": "#/$defs/LayersConfig",
+      "default": {
+        "enabled": false,
+        "every": 1
+      }
+    },
     "raw": {
       "$ref": "#/$defs/RawConfig",
       "default": {
@@ -620,6 +627,24 @@
         "INTER_CUBIC",
         "INTER_LANCZOS4"
       ]
+    },
+    "LayersConfig": {
+      "description": "Zusätzliches TIFF mit dem Ergebnis und den ausgerichteten Aufnahmen als Ebenen, zum\nRetuschieren.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "every": {
+          "description": "Nur jede n-te Aufnahme als Ebene speichern.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 1,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
     },
     "MapType": {
       "type": "string",

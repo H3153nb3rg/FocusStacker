@@ -13,6 +13,7 @@ pub mod filter;
 pub mod gpu;
 pub mod image;
 pub mod input;
+pub mod layers;
 pub mod metadata;
 pub mod metrics;
 pub mod output;

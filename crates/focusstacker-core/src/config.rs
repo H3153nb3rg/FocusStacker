@@ -27,6 +27,7 @@ pub struct Config {
     pub align: AlignConfig,
     pub balance: BalanceConfig,
     pub stack: StackConfig,
+    pub layers: LayersConfig,
 }
 
 impl Default for Config {
@@ -40,6 +41,26 @@ impl Default for Config {
             align: AlignConfig::default(),
             balance: BalanceConfig::default(),
             stack: StackConfig::default(),
+            layers: LayersConfig::default(),
+        }
+    }
+}
+
+/// Zusätzliches TIFF mit dem Ergebnis und den ausgerichteten Aufnahmen als Ebenen, zum
+/// Retuschieren.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct LayersConfig {
+    pub enabled: bool,
+    /// Nur jede n-te Aufnahme als Ebene speichern.
+    pub every: u32,
+}
+
+impl Default for LayersConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            every: 1,
         }
     }
 }
@@ -563,6 +584,7 @@ impl Config {
             self.input.reference_index >= -1,
             "input.reference_index: -1, 0 oder eine Bildnummer ab 1",
         );
+        check(self.layers.every >= 1, "layers.every: mindestens 1");
         let split = &self.input.split;
         check(split.max_gap >= 0.0, "input.split.max_gap: nicht negativ");
         check(
@@ -789,5 +811,47 @@ mod tests {
             Config::json_schema(),
             "neu erzeugen: cargo run -- --schema schema/focusstacker.schema.json --overwrite"
         );
+    }
+
+    #[test]
+    fn the_readme_lists_every_option_with_its_default() {
+        fn collect(value: &serde_json::Value, path: &str, rows: &mut Vec<(String, String)>) {
+            for (name, value) in value.as_object().unwrap() {
+                let path = format!("{path}{name}");
+                if value.is_object() {
+                    collect(value, &format!("{path}."), rows);
+                } else {
+                    rows.push((path, value.to_string().replace(".0", "")));
+                }
+            }
+        }
+        let readme = include_str!("../../../README.md");
+        let mut listed = Vec::new();
+        let mut section = String::new();
+        for line in readme.lines() {
+            if let Some(heading) = line.strip_prefix("#### ") {
+                let name = heading.split('`').nth(1);
+                section = name.map(|name| format!("{name}.")).unwrap_or_default();
+            }
+            // Name, values, default and meaning.
+            let cells: Vec<&str> = line.trim_matches('|').split(" | ").collect();
+            if let [name, .., default, _] = cells[..] {
+                let default = default
+                    .trim_matches('`')
+                    .replace(".0", "")
+                    .replace(", ", ",");
+                listed.push((
+                    format!("{section}{}", name.trim().trim_matches('`')),
+                    default,
+                ));
+            }
+        }
+        let mut options = Vec::new();
+        let config = serde_json::to_value(Config::default()).unwrap();
+        collect(&config, "", &mut options);
+        assert!(options.len() > 50);
+        for option in options {
+            assert!(listed.contains(&option), "README.md: {option:?}");
+        }
     }
 }

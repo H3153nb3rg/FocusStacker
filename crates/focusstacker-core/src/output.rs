@@ -22,7 +22,7 @@ pub fn write_tiff16(path: &Path, image: &Image, metadata: &Metadata) -> Result<(
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".part");
     let temporary = PathBuf::from(temporary);
-    let result = write(&temporary, image, metadata)
+    let result = write(&temporary, image, metadata, false)
         .and_then(|()| std::fs::rename(&temporary, path).map_err(|e| Error::io(path, e)));
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
@@ -30,7 +30,19 @@ pub fn write_tiff16(path: &Path, image: &Image, metadata: &Metadata) -> Result<(
     result
 }
 
-fn write(path: &Path, image: &Image, metadata: &Metadata) -> Result<()> {
+/// "ImageSourceData", where Photoshop keeps layers.
+pub(crate) const LAYER_TAG: u16 = 37724;
+
+/// Writes directly to `path`. The layer tag holds a placeholder that must be replaced.
+pub(crate) fn write_tiff_with_layer_tag(
+    path: &Path,
+    image: &Image,
+    metadata: &Metadata,
+) -> Result<()> {
+    write(path, image, metadata, true)
+}
+
+fn write(path: &Path, image: &Image, metadata: &Metadata, layers: bool) -> Result<()> {
     let fail = |e: tiff::TiffError| Error::Encode {
         path: path.into(),
         message: e.to_string(),
@@ -81,14 +93,20 @@ fn write(path: &Path, image: &Image, metadata: &Metadata) -> Result<()> {
                 .write_tag(Tag::IccProfile, &icc[..])
                 .map_err(fail)?;
         }
+        if layers {
+            // Longer than four bytes, so that the entry holds a position.
+            tiff.encoder()
+                .write_tag(Tag::Unknown(LAYER_TAG), Undefined([0; 8]))
+                .map_err(fail)?;
+        }
         tiff.write_data(&image.to_u16()).map_err(fail)?;
     }
     buffer.flush().map_err(|e| Error::io(path, e))
 }
 
-struct Undefined([u8; 4]);
+struct Undefined<const N: usize>([u8; N]);
 
-impl TiffValue for Undefined {
+impl<const N: usize> TiffValue for Undefined<N> {
     const BYTE_LEN: u8 = 1;
     const FIELD_TYPE: Type = Type::UNDEFINED;
 
